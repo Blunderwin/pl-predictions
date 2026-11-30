@@ -22,7 +22,7 @@ SECTION INDEX
 §7   Fixture Sync
 §8   Backfill & Chat Import
 §9   App Structure (index.html)
-§10  Home-screen App & Icons
+§10  Home-screen PWA, Offline & Icons
 §11  SQL Files & Run Order
 §12  Tooling: bolitho, git, surfaces
 §13  Open Items
@@ -49,6 +49,8 @@ KEYWORDS: rules, invariants, kick-off, security, public repo, service key
    reports are never committed.
 8. Admin checks are re-done server-side in every admin function; hiding a
    button is never the control. §4.
+9. Each function and policy is defined in exactly one .sql file, in its
+   current form. Re-running any file must never undo a later one. §11.
 
 ════════════════════════════════════════════════════════════
 §1  ARCHITECTURE & DEPLOY
@@ -97,21 +99,30 @@ KEYWORDS: pl_still_open, pl_picks_public, pl_predict_batch, RLS, peeking, back-d
   original time.
 - History: the original design used anon insert/update policies; it failed
   on a table with no SELECT policy and was replaced by the function
-  (fix-write-path.sql).
+  (fix-write-path.sql). That first function took no code; schema.sql and
+  fix-write-path.sql now only drop it, and the coded version lives in
+  add-logins.sql.
 
 ════════════════════════════════════════════════════════════
 §4  SIGN-IN, CODES & ADMIN
-KEYWORDS: pin, four-digit code, pl_login, admin, pl_create_player, pl_roster, brute force
+KEYWORDS: pin, four-digit code, pl_login, pl_pin_ok, advisory lock, admin, pl_create_player, pl_roster, brute force
 ════════════════════════════════════════════════════════════
 - Each player has a four-digit code, checked only in the database. The code
   travels with every write (ids are visible in the picks view).
-- pl_login(name, pin) returns the player on a match; every failed check in
-  the code-checking functions sleeps 0.4s (a brute force takes ~90 min).
+- Every code check goes through pl_pin_ok (add-logins.sql): an advisory
+  lock per player queues guesses behind each other and a miss holds the
+  queue for 1s, so all 10,000 codes take ~2.8 hours however many
+  requests arrive at once. Trade-off: while someone floods guesses, the
+  real player's own calls can time out.
+- pl_login(name, pin) turns the name into an id first, so it shares that
+  queue, and returns the player on a match, nothing on a miss.
 - NOT real authentication: public anon key, 10,000 codes. Real security
   would mean Supabase Auth.
 - Admin only: pl_create_player (generates the code, shown once),
   pl_roster (everyone's codes). The admin flag is re-checked server-side.
 - The bootstrap admin code is the only one typed by hand, in add-logins.sql.
+  It is only written when the admin has no code, so a re-run can't reset
+  it to the value in the public file.
 
 ════════════════════════════════════════════════════════════
 §5  LEAGUES & LEAGUE PRIVACY
@@ -131,6 +142,8 @@ KEYWORDS: league, starts_on, membership, pl_my_leagues, pl_all_leagues, Everyone
   "Everyone" ignores membership and is admin-only by nature.
 - Membership edits: pl_league_set_member, pl_league_create (admin,
   re-checked server-side).
+- leagues.sql seeds the four leagues and their first members once; a
+  re-run leaves start dates and memberships alone.
 
 ════════════════════════════════════════════════════════════
 §6  TWO TIERS OF TRUTH
@@ -154,6 +167,9 @@ KEYWORDS: sync-fixtures, football-data.org, cron, Actions, season rollover, 60 d
   season year.
 - Secrets: FOOTBALL_DATA_TOKEN, SUPABASE_URL, SUPABASE_SERVICE_KEY.
 - Season picks itself (July onward = new season); PL_SEASON overrides.
+- A row is rewritten only when something the app shows has changed;
+  kick-offs compare as instants (football-data sends Z, Postgres returns
+  +00:00). Both workflows run Node 24.
 - GitHub disables scheduled workflows after 60 days of repo inactivity;
   stale fixtures in summer means re-arm with a manual dispatch.
 
@@ -181,20 +197,27 @@ KEYWORDS: backfill, football-data.co.uk, import-chat, verify-against-sheet, buil
 
 ════════════════════════════════════════════════════════════
 §9  APP STRUCTURE (index.html)
-KEYWORDS: views, tabs, SB, LS, cache, bulk string, entry, nudge, paging
+KEYWORDS: views, tabs, SB, LS, cache, bulk string, entry, pl_entry, sendPicks, nudge, paging, results pager
 ════════════════════════════════════════════════════════════
 - Tabs: Predict (viewPredict), Table (viewTable), Results (viewResults),
   Stats (viewStats). boot → hydrateFromCache → refresh → render.
 - SB: the Supabase REST wrapper; SB.get pages with Range headers.
 - LS: localStorage mirror. Cache keys pl_cache_* (fixtures, picks, mine,
   players, history, leagues, members) let a cold launch show last state.
-  pl_pending holds unsent picks. Identity in pl_me / pl_name / pl_pin /
-  pl_admin.
+  pl_pending holds picks sent but not yet revealed; a refused or failed
+  send puts back what was on screen before. pl_entry holds a one-at-a-time
+  run until it lands and brings it back on its save screen at launch.
+  Identity in pl_me / pl_name / pl_pin / pl_admin.
+- Refresh: full on launch and on the refresh buttons; coming back to the
+  page skips pl_history, which only changes through the SQL editor.
 - Order: kick-off, then home team alphabetically (byKickoff).
 - Predict pages one matchweek at a time (openWeeks, currentWeek,
   weekFixtures).
 - Entry: startEntry/viewEntry/wireEntry — one fixture per screen, h/d/a
   keys, picks held locally and sent in one call by flushEntry/sendPicks.
+- sendPicks runs batches one at a time, in order, so two quick taps land
+  in the order they were made.
+- Results pages through matchdays with the same ‹ › bar as Predict.
 - Bulk string: parseBulk/paintBulk/applyBulk map one character per open
   fixture in the week shown; `_` skips. Won't apply typos or over-length.
   "Copy my string" gives it back.
@@ -203,21 +226,27 @@ KEYWORDS: views, tabs, SB, LS, cache, bulk string, entry, nudge, paging
 - Late joiners: deadlines missed only count after a player's first pick.
 
 ════════════════════════════════════════════════════════════
-§10  HOME-SCREEN APP & ICONS
-KEYWORDS: manifest, PWA, apple-touch-icon, make-icons, standalone
+§10  HOME-SCREEN PWA, OFFLINE & ICONS
+KEYWORDS: manifest, PWA, service worker, sw.js, offline, apple-touch-icon, make-icons, standalone
 ════════════════════════════════════════════════════════════
 - manifest.json uses RELATIVE paths only, so it works under the project
   Pages path. Absolute paths would 404.
 - iOS ignores manifest icons and reads apple-touch-icon.png.
 - Icons are generated by scripts/make-icons.mjs (raw PNG writer, H/D/A
   bars). Change colours there and re-run; don't hand-edit the PNGs.
-- No service worker: needs a connection to start and to save.
+- A web page saved to the home screen (a PWA), not a native app.
+- sw.js, registered at the end of index.html: network-first for the page,
+  cache-first for Google Fonts, never touches Supabase. Offline, the icon
+  opens on the last cached data; saving still needs a connection. To
+  retire it, ship an sw.js that unregisters itself.
 
 ════════════════════════════════════════════════════════════
 §11  SQL FILES & RUN ORDER
 KEYWORDS: schema.sql, migration order, fix-write-path, add-logins, leagues, league-privacy, history, diagnose
 ════════════════════════════════════════════════════════════
-All re-runnable, all run in the Supabase SQL editor, in this order:
+All re-runnable, all run in the Supabase SQL editor, in this order. A
+re-run never undoes a later file (§0.9). pl_pin_ok lives in
+add-logins.sql, so own-picks, leagues and league-privacy come after it.
   1. schema.sql
   2. fix-write-path.sql
   3. add-logins.sql      (change the bootstrap code first)
@@ -249,8 +278,12 @@ KEYWORDS: bolitho, projects.lua, prefix, github-personal, ssh, includeIf, surfac
 §13  OPEN ITEMS
 KEYWORDS: open, todo, stale, follow-up
 ════════════════════════════════════════════════════════════
-- scripts/lib/pl-csv.mjs and backfill-fixtures.mjs comments still name
-  import-whatsapp.mjs; it is now import-chat.mjs.
+- Not started: push reminders for the 12-hour nudge (VAPID keys in repo
+  secrets plus a sender in Actions); live initials via Supabase Realtime
+  broadcast (pl_predictions has no policies, so it needs a trigger); node
+  tests for parseBulk and computeSeason; an offline queue for picks.
+- Picks download in full on every refresh; scoping them to the live
+  season needs a season column on pl_picks_public.
 - README duplicates much of this file; decide whether README stays the
   public-facing setup guide and this stays internal.
 - Bolitho's Windows peer has no project map (§12).

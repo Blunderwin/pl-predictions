@@ -20,10 +20,9 @@ security definer
 set search_path = public
 as $fn$
 begin
-  if not exists (select 1 from pl_players p where p.id = p_player and p.pin = trim(p_pin)) then
-    perform pg_sleep(0.4);
-    raise exception 'wrong code' using errcode = 'P0003';
-  end if;
+if not pl_pin_ok(p_player, p_pin) then
+  raise exception 'wrong code' using errcode = 'P0003';
+end if;
 
   return query
     select pr.fixture_id, pr.pick

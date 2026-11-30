@@ -76,10 +76,15 @@ function toRow(m){
 }
 
 // Two rows are "the same" if nothing the app renders has moved.
+// Kick-offs compare as instants: football-data writes "...Z" and
+// Postgres hands back "...+00:00" for the same moment.
 const WATCHED = ["matchday","kickoff_utc","home","away","home_short","away_short","status","home_goals","away_goals"];
+const sameTime = (a, b) => Date.parse(a) === Date.parse(b);
 function changed(next, prev){
   if(!prev) return true;
-  return WATCHED.some(k => String(next[k] ?? "") !== String(prev[k] ?? ""));
+  return WATCHED.some(k => k === "kickoff_utc"
+    ? !sameTime(next[k], prev[k])
+    : String(next[k] ?? "") !== String(prev[k] ?? ""));
 }
 
 async function main(){
@@ -106,7 +111,7 @@ async function main(){
     // kickoff_original is written once, on first sight, and is what
     // lets the app flag a fixture that's been shifted for TV.
     row.kickoff_original = prev?.kickoff_original || row.kickoff_utc;
-    if(prev && prev.kickoff_utc !== row.kickoff_utc){
+    if(prev && !sameTime(prev.kickoff_utc, row.kickoff_utc)){
       moves.push(`${row.home_short} v ${row.away_short}: ${prev.kickoff_utc} -> ${row.kickoff_utc}`);
     }
     payload.push(row);

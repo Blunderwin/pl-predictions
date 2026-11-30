@@ -380,7 +380,8 @@ const LS = {
 const K = { me:"pl_me", pin:"pl_pin", name:"pl_name", admin:"pl_admin", pending:"pl_pending",
             fixtures:"pl_cache_fixtures", players:"pl_cache_players", picks:"pl_cache_picks",
             history:"pl_cache_history", mine:"pl_cache_mine",
-            leagues:"pl_cache_leagues", members:"pl_cache_members", league:"pl_league" };
+            leagues:"pl_cache_leagues", members:"pl_cache_members", league:"pl_league",
+            entry:"pl_entry" };
 
 /* Dependency-free PostgREST client. Same shape as the whist app's
    adapter: reads fall back to the local mirror, writes go through
@@ -416,13 +417,6 @@ const SB = {
     const text = await res.text();
     if(!res.ok) throw new Error("HTTP "+res.status+" "+text);
     return text ? JSON.parse(text) : null;
-  },
-  async post(path, body, prefer){
-    const res = await fetch(this._url(path), {
-      method:"POST", headers:this._h({ Prefer: prefer || "return=minimal" }), body:JSON.stringify(body)
-    });
-    if(!res.ok) throw new Error("HTTP "+res.status+" "+(await res.text()));
-    return res;
   }
 };
 
@@ -533,8 +527,7 @@ const state = {
   entry: null,                 // focused entry run: {i, picks:{fixtureId:pick}}
   resultsMd: null,             // matchday shown in Results
   statPlayer: null,            // drill-down in Stats
-  identityOpen: false,
-  saving: false
+  identityOpen: false
 };
 
 async function boot(){
@@ -545,6 +538,12 @@ async function boot(){
   if(!state.pin) state.me = null;              // a device without a code isn't signed in
   state.pending = LS.json(K.pending, {});
   hydrateFromCache();
+  // A one-at-a-time run that never reached the server comes back on its
+  // save screen rather than vanishing.
+  const unsent = Object.entries(LS.json(K.entry, {}))
+    .filter(([id]) => state.fixtures.some(f => String(f.id) === id && open(f)));
+  if(state.me && unsent.length) state.entry = { i: entryFixtures().length, picks: Object.fromEntries(unsent) };
+  else LS.del(K.entry);
   render();
   await refresh(true);
 }
@@ -615,14 +614,17 @@ function seasonSeg(){
   </div>`;
 }
 
-async function refresh(quiet){
+async function refresh(quiet, light){
   $("#storeBadge").textContent = "Syncing…";
   try{
     const [players, fixtures, picks, history, own, leagueRows] = await Promise.all([
       SB.get("pl_players_public?select=id,name&order=name.asc"),
       SB.get("pl_fixtures?select=*&order=kickoff_utc.asc,id.asc"),
       SB.get("pl_picks_public?select=player_id,fixture_id,pick,revealed&order=fixture_id.asc,player_id.asc"),
-      SB.get("pl_history?select=player_id,season,played_on,correct,matches,recovered,verified&order=season.asc,played_on.asc,player_id.asc").catch(()=>[]),
+      // History only changes through the SQL editor, so coming back to
+      // the page leaves it alone.
+      light ? null
+        : SB.get("pl_history?select=player_id,season,played_on,correct,matches,recovered,verified&order=season.asc,played_on.asc,player_id.asc").catch(()=>null),
       // The public view hides every pick until kick-off, so our own
       // come back separately, unlocked by the code this device holds.
       (state.me && state.pin)
@@ -638,7 +640,7 @@ async function refresh(quiet){
     state.players  = players;
     state.fixtures = fixtures.map(rowToFixture).sort(byKickoff);
     state.picks    = new Map(picks.map(p=>[pickKey(p.player_id,p.fixture_id), {pick:p.pick, revealed:p.revealed}]));
-    state.history  = history || [];
+    if(history) state.history = history;
     if(own) state.myPicks = Object.fromEntries(own.map(r => [r.fixture_id, r.pick]));
     // One row per (league, member); fold it back into the two shapes
     // the rest of the app expects.
@@ -879,7 +881,8 @@ function forgetPlayer(){
   state.members = [];
   state.league = null;
   state.leagueChosen = false;
-  [K.pending, K.mine, K.leagues, K.members, K.league].forEach(k => LS.del(k));
+  state.entry = null;
+  [K.pending, K.mine, K.leagues, K.members, K.league, K.entry].forEach(k => LS.del(k));
 }
 
 function refreshSignIn(){
@@ -918,9 +921,7 @@ function rpcMessage(e){
 /* ---------------------------------------------------------------
    7. PREDICT
    --------------------------------------------------------------- */
-const FORTNIGHT = 14*24*3600*1000;
-
-function openFixtures(){ return state.fixtures.filter(open); }
+   function openFixtures(){ return state.fixtures.filter(open); }
 
 // Bulk strings map onto every open fixture in kick-off order, so a
 // leading "_" skips the ones you've already called — exactly how the
@@ -1036,7 +1037,7 @@ function startEntry(){
   const list = entryFixtures();
   if(!list.length) return;
   const firstOpen = list.findIndex(f => !myPick(f.id));
-  state.entry = { i: firstOpen < 0 ? 0 : firstOpen, picks: {} };
+  state.entry = { i: firstOpen < 0 ? 0 : firstOpen, picks: LS.json(K.entry, {}) };
   render();
 }
 
@@ -1107,6 +1108,7 @@ function wireEntry(){
     const f = list[e.i];
     if(!f) return;
     e.picks[f.id] = k;
+    LS.set(K.entry, JSON.stringify(e.picks));
     e.i++;
     render();
   };
@@ -1129,16 +1131,20 @@ function wireEntry(){
   };
 }
 
-// One write for the whole run.
+// One write for the whole run. A failed save keeps the run on this
+// device; it comes back the next time the entry screen opens.
 async function flushEntry(){
   document.onkeydown = null;
   const e = state.entry;
-  if(!e) return;
+  if(!e || e.sending) return;
   const rows = Object.entries(e.picks)
     .map(([id, pick]) => ({ fixture: state.fixtures.find(f => String(f.id) === String(id)), pick }))
     .filter(r => r.fixture);
-  if(!rows.length) return;
+  if(!rows.length){ LS.del(K.entry); return; }
+  e.sending = true;
   const ok = await sendPicks(rows);
+  e.sending = false;
+  if(ok || !rows.some(r => open(r.fixture))) LS.del(K.entry);
   if(ok) toast(`${rows.length} prediction${rows.length===1?"":"s"} in.`);
 }
 
@@ -1201,7 +1207,7 @@ function nudgeBanner(){
 
   const parts = [];
   if(mineToo) parts.push("You haven't called it yet.");
-  if(others.length) parts.push(`Remind ${esc(list)} to do ${others.length === 1 ? "theirs" : "theirs"}.`);
+  if(others.length) parts.push(`Remind ${esc(list)} to do theirs.`);
 
   return `<div class="nudge">
     <b>${esc(first.homeShort)} v ${esc(first.awayShort)} kicks off in ${when}.</b>
@@ -1242,14 +1248,12 @@ function fixtureRow(f, idx){
       const inYet = hasPicked(p.id, f.id);
       return `<span class="${inYet?"in":""}${me?" me":""}" title="${me?"You":esc(p.name)} ${inYet?"called it":"haven't called it yet"}">${esc(INITIALS[p.name]||p.name.slice(0,1))}</span>`;
     }).join("")}</div>` : "";
-  const dots = marks;
   const cur = myPick(f.id);
-  const elsewhere = "";
   const btns = PICK_ORDER.map(p=>`<button class="pk" data-fx="${f.id}" data-pick="${p}"
       aria-pressed="${cur===p}" aria-label="${PICK_WORD[p]}" title="${PICK_WORD[p]}">${p}</button>`).join("");
   return `<div class="fx" data-fxrow="${f.id}" data-idx="${idx}">
     ${ko}
-    <div class="teams"><div class="t">${esc(f.homeShort)}</div><div class="t">${esc(f.awayShort)}</div>${elsewhere}${dots}</div>
+    <div class="teams"><div class="t">${esc(f.homeShort)}</div><div class="t">${esc(f.awayShort)}</div>${marks}</div>
     <div class="picks">${btns}</div>
   </div>`;
 }
@@ -1341,12 +1345,27 @@ async function savePick(fixtureId, pick){
 
 // One upsert for the batch. The database re-checks kick-off on every
 // row, so a fixture that started while the page was open is rejected
-// there rather than trusted from here.
-async function sendPicks(rows){
+// there rather than trusted from here. Batches go one at a time, in
+// order, so two quick taps land in the order they were made.
+let sendChain = Promise.resolve();
+function sendPicks(rows){
+  const run = sendChain.then(()=> sendPicksNow(rows));
+  sendChain = run.catch(()=>{});
+  return run;
+}
+async function sendPicksNow(rows){
   if(!state.me || !state.pin) { state.identityOpen = true; render(); return false; }
   const live = rows.filter(r=> open(r.fixture));
   if(live.length < rows.length) toast("Some of those have kicked off — skipped.", true);
   if(!live.length) return false;
+  // What was on screen before, so a refusal or a failure puts it back
+  // rather than showing a pick the server never took.
+  const was = new Map(live.map(r=> [String(r.fixture.id), [state.pending[r.fixture.id], state.myPicks[r.fixture.id]]]));
+  const undo = fid => {
+    const [p, m] = was.get(String(fid)) || [];
+    if(p) state.pending[fid] = p; else delete state.pending[fid];
+    if(m) state.myPicks[fid] = m; else delete state.myPicks[fid];
+  };
   live.forEach(r=>{ state.pending[r.fixture.id] = r.pick; state.myPicks[r.fixture.id] = r.pick; });
   LS.set(K.pending, JSON.stringify(state.pending));
   try{
@@ -1357,7 +1376,7 @@ async function sendPicks(rows){
     const refused = verdicts.filter(v=> !v.ok);
     verdicts.filter(v=> v.ok).forEach(v=>
       state.picks.set(pickKey(state.me, v.fid), {pick:null, revealed:false}));
-    refused.forEach(v=> delete state.pending[v.fid]);
+    refused.forEach(v=> undo(v.fid));
     LS.set(K.pending, JSON.stringify(state.pending));
     LS.set(K.picks, JSON.stringify([...state.picks]));
     if(refused.length){
@@ -1369,7 +1388,7 @@ async function sendPicks(rows){
     return refused.length < live.length;
   }catch(e){
     console.warn("sendPicks failed:", e);
-    live.forEach(r=> delete state.pending[r.fixture.id]);
+    live.forEach(r=> undo(r.fixture.id));
     LS.set(K.pending, JSON.stringify(state.pending));
     if(String(e).includes("P0003")){
       state.identityOpen = true;                 // code no longer valid — sign in again
@@ -1377,7 +1396,7 @@ async function sendPicks(rows){
     }else{
       toast(String(e).includes("PGRST202")
         ? "The database is missing pl_predict_batch — run add-logins.sql."
-        : "Couldn't save: " + (rpcMessage(e) || String(e).replace(/^Error:s*/, "")).slice(0, 120), true);
+        : "Couldn't save: " + (rpcMessage(e) || String(e).replace(/^Error:\s*/, "")).slice(0, 120), true);
     }
     return false;
   }
@@ -1503,9 +1522,10 @@ function computeSeason(){
 
   // Where each player joined in, so a late arrival isn't billed for
   // fixtures that were settled before they existed.
+  const fxById = new Map(state.fixtures.map(x=>[String(x.id), x]));
   state.picks.forEach((v,k)=>{
     const [pid,fid] = k.split("|");
-    const p = byId.get(pid); const f = state.fixtures.find(x=>String(x.id)===fid);
+    const p = byId.get(pid); const f = fxById.get(fid);
     if(!p || !f) return;
     const t = new Date(f.kickoff).getTime();
     if(p.firstAt===null || t < p.firstAt) p.firstAt = t;
@@ -1739,8 +1759,12 @@ function viewResults(){
   const md = state.resultsMd != null && mds.includes(state.resultsMd) ? state.resultsMd : mds[0];
   const list = fx.filter(f=>f.matchday===md).sort(byKickoff);
 
-  const seg = `<div class="seg">${mds.slice(0,18).map(m=>
-    `<button class="btn sm ghost segbtn" data-md="${m}" aria-pressed="${m===md}">MD ${m}</button>`).join("")}</div>`;
+  const at = mds.indexOf(md);
+  const seg = `<div class="weekbar">
+      <button class="wknav" data-md="${mds[at+1] ?? ""}" ${at>=mds.length-1?"disabled":""} aria-label="Earlier matchday">&lsaquo;</button>
+      <div class="wklabel"><b>Matchday ${md}</b><span>${list.length} match${list.length===1?"":"es"}</span></div>
+      <button class="wknav" data-md="${mds[at-1] ?? ""}" ${at<=0?"disabled":""} aria-label="Later matchday">&rsaquo;</button>
+    </div>`;
 
   const cols = scopedPlayers();
   const head = `<tr><th>Match</th><th class="num">Score</th><th class="res">Res</th>${
@@ -1782,7 +1806,7 @@ function viewResults(){
 
 function wireResults(){
   wireCommon();
-  $$(".segbtn[data-md]").forEach(b=> b.onclick = ()=>{ state.resultsMd = +b.dataset.md; render(); });
+  $$(".wknav[data-md]").forEach(b=> b.onclick = ()=>{ if(b.dataset.md === "") return; state.resultsMd = +b.dataset.md; render(); });
 }
 
 /* ---------------------------------------------------------------
@@ -2082,7 +2106,10 @@ setInterval(()=>{
   if(document.activeElement === $("#bulkBox")) return;   // don't yank the caret mid-string
   render();
 }, 60000);
-document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) refresh(true); });
+document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) refresh(true, true); });
+// Keeps a copy of the page and fonts so the home-screen icon opens
+// offline on the last data this device saw. See sw.js.
+if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
 boot();
 </script>
 </body>

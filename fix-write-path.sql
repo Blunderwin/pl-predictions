@@ -45,60 +45,7 @@ revoke insert, update, delete on pl_predictions from anon, authenticated;
 
 
 -- ---------- 3. The one way in ----------
--- p_picks is [{"fixture_id": 12345, "pick": "H"}, ...]
--- Output names must not collide with any column the body touches:
--- inside PL/pgSQL an OUT parameter called fixture_id is indistinguishable
--- from pl_predictions.fixture_id in the ON CONFLICT target (42702).
--- Return type changes, so this drops rather than replaces.
+-- pl_predict_batch, carrying the player's code, is defined in
+-- add-logins.sql. The code-less version that used to live here let
+-- anyone write as anyone, so a re-run only makes sure it's gone.
 drop function if exists pl_predict_batch(uuid, jsonb);
-
-create function pl_predict_batch(p_player uuid, p_picks jsonb)
-returns table (fid bigint, ok boolean, why text)
-language plpgsql security definer set search_path = public as $fn$
-declare
-  v_item jsonb;
-  v_fid  bigint;
-  v_pick text;
-begin
-  if not exists (select 1 from pl_players where id = p_player) then
-    raise exception 'unknown player %', p_player using errcode = 'P0002';
-  end if;
-
-  for v_item in select * from jsonb_array_elements(p_picks) loop
-    v_fid  := (v_item->>'fixture_id')::bigint;
-    v_pick := upper(v_item->>'pick');
-
-    if v_pick is null or v_pick not in ('H','A','D') then
-      fid := v_fid; ok := false; why := 'not H, A or D'; return next; continue;
-    end if;
-
-    if not exists (select 1 from pl_fixtures where id = v_fid) then
-      fid := v_fid; ok := false; why := 'no such fixture'; return next; continue;
-    end if;
-
-    if not pl_still_open(v_fid) then
-      fid := v_fid; ok := false; why := 'kicked off'; return next; continue;
-    end if;
-
-    insert into pl_predictions (player_id, fixture_id, pick)
-    values (p_player, v_fid, v_pick::char(1))
-    on conflict (player_id, fixture_id)
-      do update set pick = excluded.pick, updated_at = now();
-
-    fid := v_fid; ok := true; why := null; return next;
-  end loop;
-end;
-$fn$;
-
-revoke all on function pl_predict_batch(uuid, jsonb) from public;
-grant execute on function pl_predict_batch(uuid, jsonb) to anon, authenticated;
-
-
--- ---------- 4. Check it ----------
--- Should return ok = true for the next fixture.
---
---   select * from pl_predict_batch(
---     (select id from pl_players where name = 'Toby'),
---     (select jsonb_agg(jsonb_build_object('fixture_id', id, 'pick', 'H'))
---        from (select id from pl_fixtures where kickoff_utc > now()
---               order by kickoff_utc limit 1) x));

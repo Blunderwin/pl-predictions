@@ -12,10 +12,11 @@
 --
 -- What this is not: real authentication. The anon key is public, the
 -- login function is callable by anyone, and there are only 10,000
--- codes. The failed-login delay below turns a brute force into a
--- ~90-minute job rather than a two-second one, which is the right
--- amount of effort for a game between friends. If you ever want it
--- properly locked down that's Supabase Auth, not this.
+-- codes. pl_pin_ok below makes every guess at one player's code wait
+-- its turn and costs a wrong one a second, so trying them all takes
+-- hours rather than seconds, however many requests arrive at once.
+-- That's the right amount of effort for a game between friends. If you
+-- ever want it properly locked down that's Supabase Auth, not this.
 --
 -- Run after schema.sql and fix-write-path.sql. Safe to re-run.
 -- ============================================================
@@ -27,8 +28,36 @@ alter table pl_players add column if not exists is_admin boolean not null defaul
 -- ---------- Bootstrap: make yourself the admin ----------
 -- Choose your own four digits and change them here before running.
 -- This is the only place a code is typed by hand; everyone else's is
--- generated below.
-update pl_players set pin = '1234', is_admin = true where name = 'Toby';
+-- generated below. Only ever sets a code that isn't set yet, so a
+-- re-run can't put the admin back on these four digits.
+insert into pl_players (name, pin, is_admin)
+select 'Toby', '1234', true
+ where not exists (select 1 from pl_players where norm_name = 'toby');
+update pl_players set pin = '1234', is_admin = true
+ where name = 'Toby' and pin is null;
+
+
+-- ---------- Checking a code ----------
+-- Every function that takes a code checks it here. The advisory lock
+-- queues guesses at one player's code behind each other, and a wrong
+-- one holds the queue for a second. Without the lock, a hundred
+-- guesses sent at once would all serve their pause in parallel.
+create or replace function pl_pin_ok(p_player uuid, p_pin text, p_admin boolean default false)
+returns boolean
+language plpgsql security definer set search_path = public as $fn$
+begin
+  perform pg_advisory_xact_lock(hashtext('pl_pin'), hashtext(coalesce(p_player::text, '')));
+  if exists (select 1 from pl_players p
+              where p.id = p_player and p.pin = trim(p_pin)
+                and (p.is_admin or not p_admin)) then
+    return true;
+  end if;
+  perform pg_sleep(1);
+  return false;
+end;
+$fn$;
+
+revoke all on function pl_pin_ok(uuid, text, boolean) from public, anon, authenticated;
 
 
 -- ---------- Roster: names only ----------
@@ -44,20 +73,27 @@ grant select on pl_players_public to anon, authenticated;
 
 
 -- ---------- Log in ----------
--- Returns the player on a match, nothing on a miss. The pause on
--- failure is the only thing making the four digits worth anything.
+-- Returns the player on a match, nothing on a miss. The name becomes an
+-- id first, so a guess here queues behind guesses made through every
+-- other function that takes a code.
 create or replace function pl_login(p_name text, p_pin text)
 returns table (id uuid, name text, is_admin boolean)
 language plpgsql security definer set search_path = public as $fn$
+declare v_id uuid;
 begin
+  select p.id into v_id from pl_players p
+   where lower(trim(p.name)) = lower(trim(p_name));
+  if v_id is null then
+    perform pg_sleep(1);
+    return;
+  end if;
+  if not pl_pin_ok(v_id, p_pin) then
+    return;
+  end if;
   return query
     select p.id, p.name, p.is_admin
       from pl_players p
-     where lower(trim(p.name)) = lower(trim(p_name))
-       and p.pin = trim(p_pin);
-  if not found then
-    perform pg_sleep(0.4);
-  end if;
+     where p.id = v_id;
 end;
 $fn$;
 
@@ -79,12 +115,11 @@ declare
   v_fid  bigint;
   v_pick text;
 begin
-  if not exists (select 1 from pl_players p where p.id = p_player and p.pin = trim(p_pin)) then
-    perform pg_sleep(0.4);
-    raise exception 'wrong code' using errcode = 'P0003';
-  end if;
+if not pl_pin_ok(p_player, p_pin) then
+  raise exception 'wrong code' using errcode = 'P0003';
+end if;
 
-  for v_item in select * from jsonb_array_elements(p_picks) loop
+for v_item in select * from jsonb_array_elements(p_picks) loop
     v_fid  := (v_item->>'fixture_id')::bigint;
     v_pick := upper(v_item->>'pick');
 
@@ -124,9 +159,7 @@ declare
   v_pin  text;
   v_name text := trim(p_name);
 begin
-  if not exists (select 1 from pl_players p
-                  where p.id = p_admin and p.pin = trim(p_admin_pin) and p.is_admin) then
-    perform pg_sleep(0.4);
+  if not pl_pin_ok(p_admin, p_admin_pin, true) then
     raise exception 'not an admin' using errcode = 'P0003';
   end if;
   if v_name = '' then
@@ -155,9 +188,7 @@ create or replace function pl_roster(p_admin uuid, p_admin_pin text)
 returns table (name text, pin text)
 language plpgsql security definer set search_path = public as $fn$
 begin
-  if not exists (select 1 from pl_players p
-                  where p.id = p_admin and p.pin = trim(p_admin_pin) and p.is_admin) then
-    perform pg_sleep(0.4);
+  if not pl_pin_ok(p_admin, p_admin_pin, true) then
     raise exception 'not an admin' using errcode = 'P0003';
   end if;
   return query select p.name, p.pin from pl_players p order by p.name;

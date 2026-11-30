@@ -38,9 +38,9 @@ alter table pl_league_members enable row level security;
 
 drop policy if exists "anon read leagues" on pl_leagues;
 drop policy if exists "anon read members" on pl_league_members;
-create policy "anon read leagues" on pl_leagues        for select using (true);
-create policy "anon read members" on pl_league_members for select using (true);
--- No anon write policies: everything goes through the admin functions.
+-- No anon policies at all: reads go through pl_my_leagues and
+-- pl_all_leagues (league-privacy.sql), writes through the admin
+-- functions below.
 revoke insert, update, delete on pl_leagues        from anon, authenticated;
 revoke insert, update, delete on pl_league_members from anon, authenticated;
 
@@ -60,15 +60,17 @@ insert into pl_leagues (name, starts_on, sort) values
   ('AMM Senior League', pl_season_start(),    2),
   ('Predictions 26''',  pl_season_start(),    3),
   ('Unwin Family',      pl_season_start(),    4)
-on conflict (norm_name) do update set starts_on = excluded.starts_on, sort = excluded.sort;
+  on conflict (norm_name) do nothing;
 
--- Everyone currently on the books joins the two that are obviously
--- theirs. The other two are yours to fill in from the app.
-insert into pl_league_members (league_id, player_id)
-select l.id, p.id
-  from pl_leagues l cross join pl_players p
- where l.norm_name in ('og predictions', 'predictions 26''')
-on conflict do nothing;
+  -- Everyone currently on the books joins the two that are obviously
+  -- theirs. The other two are yours to fill in from the app. Seeded once:
+  -- a re-run leaves start dates and memberships as the app left them.
+  insert into pl_league_members (league_id, player_id)
+  select l.id, p.id
+    from pl_leagues l cross join pl_players p
+   where l.norm_name in ('og predictions', 'predictions 26''')
+     and not exists (select 1 from pl_league_members)
+  on conflict do nothing;
 
 
 -- ---------- Admin: manage leagues ----------
@@ -77,9 +79,7 @@ create or replace function pl_league_set_member(
 returns void
 language plpgsql security definer set search_path = public as $fn$
 begin
-  if not exists (select 1 from pl_players p
-                  where p.id = p_admin and p.pin = trim(p_admin_pin) and p.is_admin) then
-    perform pg_sleep(0.4);
+  if not pl_pin_ok(p_admin, p_admin_pin, true) then
     raise exception 'not an admin' using errcode = 'P0003';
   end if;
 
@@ -100,9 +100,7 @@ returns table (id uuid, name text)
 language plpgsql security definer set search_path = public as $fn$
 declare v_name text := trim(p_name);
 begin
-  if not exists (select 1 from pl_players p
-                  where p.id = p_admin and p.pin = trim(p_admin_pin) and p.is_admin) then
-    perform pg_sleep(0.4);
+  if not pl_pin_ok(p_admin, p_admin_pin, true) then
     raise exception 'not an admin' using errcode = 'P0003';
   end if;
   if v_name = '' then raise exception 'name required' using errcode = 'P0004'; end if;

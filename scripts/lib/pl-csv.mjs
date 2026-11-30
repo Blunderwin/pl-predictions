@@ -2,7 +2,7 @@
  * Premier League seasons from football-data.co.uk.
  *
  * Shared by backfill-fixtures.mjs (which writes them to Supabase) and
- * import-whatsapp.mjs (which needs the same fixtures, with the same
+ * import-chat.mjs (which needs the same fixtures, with the same
  * ids, to map chat strings onto). Deriving the ids in one place is what
  * lets the import be checked offline and still line up with the rows
  * the backfill wrote.

@@ -8,7 +8,7 @@
  * 1993. No key, no quota.
  *
  * The fetching and the id derivation live in lib/pl-csv.mjs, shared
- * with import-whatsapp.mjs. That sharing is load-bearing: the import
+ * with import-chat.mjs. That sharing is load-bearing: the import
  * maps chat strings onto fixture ids, so if the two derived ids
  * differently the import would write rows pointing at nothing.
  *

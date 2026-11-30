@@ -20,11 +20,12 @@ jobs:
   backfill:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: "20"
-      - run: node scripts/backfill-fixtures.mjs ${{ inputs.seasons }} ${{ inputs.dry_run && '--dry-run' || '' }}
+          node-version: "24"
+      - run: node scripts/backfill-fixtures.mjs $SEASONS ${{ inputs.dry_run && '--dry-run' || '' }}
         env:
+          SEASONS: ${{ inputs.seasons }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}

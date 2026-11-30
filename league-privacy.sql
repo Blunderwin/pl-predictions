@@ -27,10 +27,9 @@ create or replace function pl_my_leagues(p_player uuid, p_pin text)
 returns table (league_id uuid, name text, starts_on date, sort int, player_id uuid)
 language plpgsql security definer set search_path = public as $fn$
 begin
-  if not exists (select 1 from pl_players p where p.id = p_player and p.pin = trim(p_pin)) then
-    perform pg_sleep(0.4);
-    raise exception 'wrong code' using errcode = 'P0003';
-  end if;
+if not pl_pin_ok(p_player, p_pin) then
+  raise exception 'wrong code' using errcode = 'P0003';
+end if;
 
   -- Every column reference is qualified. The OUT parameters are called
   -- league_id and player_id, so an unqualified mention of either inside
@@ -57,11 +56,9 @@ create or replace function pl_all_leagues(p_admin uuid, p_admin_pin text)
 returns table (league_id uuid, name text, starts_on date, sort int, player_id uuid)
 language plpgsql security definer set search_path = public as $fn$
 begin
-  if not exists (select 1 from pl_players p
-                  where p.id = p_admin and p.pin = trim(p_admin_pin) and p.is_admin) then
-    perform pg_sleep(0.4);
-    raise exception 'not an admin' using errcode = 'P0003';
-  end if;
+if not pl_pin_ok(p_admin, p_admin_pin, true) then
+  raise exception 'not an admin' using errcode = 'P0003';
+end if;
 
   return query
     select l.id, l.name, l.starts_on, l.sort, m.player_id
