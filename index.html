@@ -91,7 +91,7 @@
     margin:22px 0 6px;padding-bottom:5px;border-bottom:1px solid var(--rule)}
 
   label.fld{display:block;margin:14px 0 6px;font-size:10.5px;letter-spacing:.18em;text-transform:uppercase;color:var(--ash)}
-  input[type=text],select{
+  input[type=text],input[type=date],select{
     width:100%;background:var(--ink);border:1px solid var(--rule);color:var(--chalk);
     border-radius:var(--r);padding:11px 13px;font-size:16px;outline:none;
   }
@@ -592,7 +592,7 @@ function seasonsWithData(){
 function pickSeason(){
   const seasons = allSeasons();
   if(state.seasonChosen && (state.season === ALL_TIME || seasons.includes(state.season))) return;
-  state.season = seasonsWithData().length ? ALL_TIME : (seasons[0] || null);
+  state.season = seasonsWithData()[0] || seasons[0] || null;
 }
 
 // Shown on every retrospective view once there's more than one season
@@ -757,7 +757,9 @@ function viewIdentity(){
     ${state.leagues.map(l=>{
       const ids = leagueMemberIds(l.id);
       return `<div class="leaguerow">
-        <div class="lname">${esc(l.name)}${l.starts_on?` <span class="sub">from ${esc(l.starts_on)}</span>`:""}</div>
+      <div class="lname">${esc(l.name)} <span class="sub">${l.starts_on ? `counts from ${esc(l.starts_on)}` : "all time"}</span></div>
+      <input type="date" data-league-start="${esc(l.id)}" value="${esc(l.starts_on||"")}"
+        aria-label="${esc(l.name)} start date" style="margin-bottom:7px" />
         <div class="chip-row">${state.players.map(p=>
           `<button class="chip" data-league-toggle="${esc(l.id)}" data-player="${esc(p.id)}"
              aria-pressed="${ids.has(p.id)}">${esc(p.name)}</button>`).join("")}</div>
@@ -851,6 +853,19 @@ function wireIdentity(){
       await refresh(true);
       render();
     }catch(e){ toast(rpcMessage(e) || "Couldn't change that.", true); b.disabled = false; }
+  });
+
+  $$("[data-league-start]").forEach(inp=> inp.onchange = async ()=>{
+    inp.disabled = true;
+    try{
+      await SB.rpc("pl_league_set_start", { p_admin:state.me, p_admin_pin:state.pin,
+        p_league:inp.dataset.leagueStart, p_starts_on:inp.value || null });
+      await refresh(true);
+      render();
+    }catch(e){
+      toast(rpcMessage(e) || "Couldn't change that date.", true);
+      inp.value = inp.defaultValue; inp.disabled = false;
+    }
   });
 
   const addL = $("#addLeague");
@@ -1526,7 +1541,7 @@ function computeSeason(){
     id:p.id, name:p.name,
     played:0, correct:0, missed:0, untrusted:0,
     points:0, scored:0, dayWins:0, hasTruth:false,
-    livePoints:0, liveScored:0,
+    livePoints:0, liveScored:0, liveCalled:0,
     byPick:{H:{n:0,ok:0},A:{n:0,ok:0},D:{n:0,ok:0}},
     bestStreak:0, curStreak:0, _run:0,
     solo:0, blind:0, withHerd:0, herdN:0,
@@ -1581,7 +1596,7 @@ function computeSeason(){
         if(!fromSheet) p.liveScored++;
         return;
       }
-      if(!fromSheet){ p.liveScored++; if(call.pick === f.result) p.livePoints++; }
+      if(!fromSheet){ p.liveScored++; p.liveCalled++; if(call.pick === f.result) p.livePoints++; }
       if(!trust){ p.untrusted++; return; }
       const hit = call.pick === f.result;
       p.played++;
@@ -1621,6 +1636,8 @@ function computeSeason(){
     p.recoveredPicks = mine.reduce((n,x)=> n + x.recovered, 0) + (p.hasTruth ? 0 : p.played);
     p.acc = pct(p.points, p.scored);          // strike rate over everything that was playable
     p.pickAcc = pct(p.correct, p.played);     // strike rate over the picks we can actually see
+    p.called = mine.reduce((n,x)=> n + x.matches, 0) + p.liveCalled;
+    p.hit = p.called ? p.points / p.called : null;   // over calls made, so a late start or a missed week doesn't drag it down
   });
 
   // Day wins, from the spreadsheet where there is one — it knows about
@@ -1701,6 +1718,7 @@ function viewTable(){
   const wins = matchdayWinners(s);
   const mdWins = {};
   Object.values(wins).forEach(w=> w.winners.forEach(p=> mdWins[p.id] = (mdWins[p.id]||0) + (w.winners.length===1?1:0)));
+  const span = Math.max(s.fixtureCount, s.total);
 
   const rows = s.players.map((p,i)=>{
     const form = p.form.map(ok=>`<i class="${ok?"ok":"no"}"></i>`).join("");
@@ -1712,6 +1730,8 @@ function viewTable(){
       <td class="num">${p.scored}</td>
       <td class="num" style="color:var(--mark);font-weight:700">${p.points}</td>
       <td class="num">${p.acc}%</td>
+      <td class="num">${p.hit==null ? "&ndash;" : Math.round(p.hit*100) + "%"}</td>
+      <td class="num">${p.hit==null ? "&ndash;" : Math.round(p.hit*span)}</td>
       <td class="num">${dayw}</td>
       <td>${s.hasHistory ? coverageBar(p) : `<div class="form">${form}</div>`}</td>
     </tr>`;
@@ -1739,13 +1759,13 @@ function viewTable(){
     <div class="scroller" style="margin-top:8px">
       <table class="grid">
         <thead><tr><th class="num">#</th><th>Player</th><th class="num">P</th><th class="num">Pts</th>
-          <th class="num">Acc</th><th class="num">${s.hasHistory?"D":"MD"}</th><th>${s.hasHistory?"Coverage":"Form"}</th></tr></thead>
+          <th class="num">Acc</th><th class="num">Hit</th><th class="num">Proj</th><th class="num">${s.hasHistory?"D":"MD"}</th><th>${s.hasHistory?"Coverage":"Form"}</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     </div>
     <div class="sub" style="margin-top:8px">${s.hasHistory
-      ? "P matches · Pts correct calls, from the group's spreadsheet · D outright day wins · coverage is how much of the season's picks survived in the chat history."
-      : "P played · Pts correct calls · MD outright matchday wins · form runs oldest to newest."}</div>
+    ? "P matches · Pts correct calls, from the group's spreadsheet · Acc Pts ÷ P · Hit Pts ÷ calls made · Proj Hit × every match so far, where they'd be with no gaps · D outright day wins · coverage is how much of the season's picks survived in the chat history."
+    : "P played · Pts correct calls · Acc Pts ÷ P, a miss counts as wrong · Hit Pts ÷ calls made · Proj Hit × every match so far, where they'd be with no gaps · MD outright matchday wins · form runs oldest to newest."}</div>
     ${chart}
     ${refreshRow()}
   </section>`;

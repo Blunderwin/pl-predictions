@@ -117,10 +117,26 @@ begin
 end;
 $fn$;
 
+-- Null = count everything.
+create or replace function pl_league_set_start(
+  p_admin uuid, p_admin_pin text, p_league uuid, p_starts_on date)
+returns void
+language plpgsql security definer set search_path = public as $fn$
+begin
+  if not pl_pin_ok(p_admin, p_admin_pin, true) then
+    raise exception 'not an admin' using errcode = 'P0003';
+  end if;
+  update pl_leagues set starts_on = p_starts_on where id = p_league;
+  if not found then raise exception 'no such league' using errcode = 'P0004'; end if;
+end;
+$fn$;
+
 revoke all on function pl_league_set_member(uuid, text, uuid, uuid, boolean) from public;
 revoke all on function pl_league_create(uuid, text, text, date)              from public;
+revoke all on function pl_league_set_start(uuid, text, uuid, date)           from public;
 grant execute on function pl_league_set_member(uuid, text, uuid, uuid, boolean) to anon, authenticated;
 grant execute on function pl_league_create(uuid, text, text, date)              to anon, authenticated;
+grant execute on function pl_league_set_start(uuid, text, uuid, date)           to anon, authenticated;
 
 
 -- ---------- Check ----------

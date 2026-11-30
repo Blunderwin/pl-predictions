@@ -142,6 +142,9 @@ KEYWORDS: league, starts_on, membership, pl_my_leagues, pl_all_leagues, Everyone
   "Everyone" ignores membership and is admin-only by nature.
 - Membership edits: pl_league_set_member, pl_league_create (admin,
   re-checked server-side).
+- Start date: pl_league_set_start (admin) sets starts_on from the date box
+  under each league in Account; clearing it means all time. Results before
+  it drop out of that league's Table and Stats; picks are untouched.
 - leagues.sql seeds the four leagues and their first members once; a
   re-run leaves start dates and memberships alone.
 
@@ -228,6 +231,13 @@ KEYWORDS: views, tabs, SB, LS, cache, bulk string, entry, pl_entry, sendPicks, n
 - Nudge: nudgeBanner names anyone missing a call within 12 hours of
   kick-off, scoped to the league.
 - Late joiners: deadlines missed only count after a player's first pick.
+- Season default: the newest season with a settled result
+  (seasonsWithData), never All time. A hand-picked season lasts until
+  reload. One selector drives Table, Results and Stats.
+- Table columns: Acc = Pts ÷ every match in scope (a miss counts as
+  wrong). Hit = Pts ÷ calls made (sheet matches + live calls). Proj = Hit ×
+  max(settled fixtures in scope, sheet total): where someone would be with
+  no gaps or a late start.
 
 ════════════════════════════════════════════════════════════
 §10  HOME-SCREEN PWA, OFFLINE & ICONS
@@ -255,7 +265,7 @@ add-logins.sql, so own-picks, leagues and league-privacy come after it.
   2. fix-write-path.sql
   3. add-logins.sql      (change the bootstrap code first)
   4. own-picks.sql
-  5. leagues.sql
+  5. leagues.sql         (includes pl_league_set_start)
   6. league-privacy.sql
   7. history.sql         (then load build-history output)
 Utility: diagnose.sql (read-only; "why does it think the match has
@@ -282,10 +292,22 @@ KEYWORDS: bolitho, projects.lua, prefix, github-personal, ssh, includeIf, surfac
 §13  OPEN ITEMS
 KEYWORDS: open, todo, stale, follow-up
 ════════════════════════════════════════════════════════════
-- Not started: push reminders for the 12-hour nudge (VAPID keys in repo
-  secrets plus a sender in Actions); live initials via Supabase Realtime
-  broadcast (pl_predictions has no policies, so it needs a trigger); node
-  tests for parseBulk and computeSeason; an offline queue for picks.
+- Parked: push reminders. iOS needs 16.4+ and the home-screen icon, and
+  permission must be asked from a tap. Plan: a subscriptions table (no
+  anon access) plus a save/remove function that checks the code, which
+  also records reminders already sent; a "Turn on reminders" button in
+  Account; a push handler in sw.js that shows the notification and opens
+  Predict when tapped; a sender script on an Actions schedule, which also
+  deletes dead sign-ups. Scheduled runs can be 10-30 min late, so send
+  two reminders: matchday morning, and about 2h before the first kick-off
+  to anyone still missing calls. VAPID: public key in index.html, private
+  key in repo secrets, contact = the repo URL. Generate the key pair once
+  (a one-off node command, pasted straight into secrets). Testing: the
+  DevTools Push button, then a manual "test push to me" workflow, then
+  the iPhone. Existing icons don't need re-adding.
+- Not started: live initials via Supabase Realtime broadcast
+  (pl_predictions has no policies, so it needs a trigger); node tests for
+  parseBulk and computeSeason; an offline queue for picks.
 - Picks download in full on every refresh; scoping them to the live
   season needs a season column on pl_picks_public.
 - README duplicates much of this file; decide whether README stays the
