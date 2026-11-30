@@ -527,7 +527,8 @@ const state = {
   entry: null,                 // focused entry run: {i, picks:{fixtureId:pick}}
   resultsMd: null,             // matchday shown in Results
   statPlayer: null,            // drill-down in Stats
-  identityOpen: false
+  identityOpen: false,
+  offline: navigator.onLine === false   // a fetch failed or the browser says so; picks can't save
 };
 
 async function boot(){
@@ -670,9 +671,11 @@ async function refresh(quiet, light){
       LS.set(K.members, JSON.stringify(state.members));
     }
     $("#storeBadge").textContent = "Live · " + (state.season || "no fixtures");
+    state.offline = false;
   }catch(e){
     console.warn("Refresh failed — using cache:", e);
     $("#storeBadge").textContent = "Offline · cached";
+    if(e instanceof TypeError || navigator.onLine === false) state.offline = true;
     if(!quiet) toast("Couldn't reach the database — showing the last copy.", true);
   }
   render();
@@ -996,7 +999,7 @@ function viewPredict(){
       <button class="wknav" id="wkNext" ${at>=weeks.length-1?"disabled":""} aria-label="Next matchweek">&rsaquo;</button>
     </div>
 
-    ${nudgeBanner()}
+    ${offlineBanner()}${nudgeBanner()}
 
     <div class="row" style="margin-top:12px">
       <button class="btn" id="startEntry">${mine ? "Carry on predicting" : "Start predicting"}</button>
@@ -1146,6 +1149,8 @@ async function flushEntry(){
   e.sending = false;
   if(ok || !rows.some(r => open(r.fixture))) LS.del(K.entry);
   if(ok) toast(`${rows.length} prediction${rows.length===1?"":"s"} in.`);
+  else if(state.offline && rows.some(r => open(r.fixture)))
+    toast("No connection — these stay on this phone and come back when you reopen.", true);
 }
 
 // Shown whenever there's nothing to predict: says what is actually on
@@ -1215,6 +1220,12 @@ function nudgeBanner(){
   </div>`;
 }
 
+function offlineBanner(){
+  if(!state.offline) return "";
+  return `<div class="nudge"><b>You're offline.</b>
+    Picks can't be saved until you're back. Start predicting still holds your calls on this phone.</div>`;
+}
+
 function refreshRow(){
   return `<div class="row" style="margin-top:14px">
     <button class="btn ghost sm" id="refreshBtn">Refresh fixtures</button>
@@ -1250,7 +1261,7 @@ function fixtureRow(f, idx){
     }).join("")}</div>` : "";
   const cur = myPick(f.id);
   const btns = PICK_ORDER.map(p=>`<button class="pk" data-fx="${f.id}" data-pick="${p}"
-      aria-pressed="${cur===p}" aria-label="${PICK_WORD[p]}" title="${PICK_WORD[p]}">${p}</button>`).join("");
+      aria-pressed="${cur===p}" aria-label="${PICK_WORD[p]}" title="${PICK_WORD[p]}" ${state.offline?"disabled":""}>${p}</button>`).join("");
   return `<div class="fx" data-fxrow="${f.id}" data-idx="${idx}">
     ${ko}
     <div class="teams"><div class="t">${esc(f.homeShort)}</div><div class="t">${esc(f.awayShort)}</div>${marks}</div>
@@ -1319,6 +1330,7 @@ function paintBulk(){
       + (offscreen > 0 ? ` <span class="bad">${offscreen} beyond the list below.</span>` : "");
     apply.disabled = applied === 0;
   }
+  if(state.offline) apply.disabled = true;
   const first = $(".pk.preview");
   if(first) first.closest(".fx")?.scrollIntoView({block:"nearest"});
 }
@@ -1390,7 +1402,10 @@ async function sendPicksNow(rows){
     console.warn("sendPicks failed:", e);
     live.forEach(r=> undo(r.fixture.id));
     LS.set(K.pending, JSON.stringify(state.pending));
-    if(String(e).includes("P0003")){
+    if(e instanceof TypeError){
+      state.offline = true;
+      toast("No connection — not saved.", true);
+    }else if(String(e).includes("P0003")){
       state.identityOpen = true;                 // code no longer valid — sign in again
       toast("Your code was rejected. Sign in again.", true);
     }else{
@@ -2107,6 +2122,8 @@ setInterval(()=>{
   render();
 }, 60000);
 document.addEventListener("visibilitychange", ()=>{ if(!document.hidden) refresh(true, true); });
+window.addEventListener("offline", ()=>{ state.offline = true; render(); });
+window.addEventListener("online",  ()=>{ refresh(true, true); });
 // Keeps a copy of the page and fonts so the home-screen icon opens
 // offline on the last data this device saw. See sw.js.
 if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});

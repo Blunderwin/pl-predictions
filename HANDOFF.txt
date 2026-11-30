@@ -197,7 +197,7 @@ KEYWORDS: backfill, football-data.co.uk, import-chat, verify-against-sheet, buil
 
 ════════════════════════════════════════════════════════════
 §9  APP STRUCTURE (index.html)
-KEYWORDS: views, tabs, SB, LS, cache, bulk string, entry, pl_entry, sendPicks, nudge, paging, results pager
+KEYWORDS: views, tabs, SB, LS, cache, bulk string, entry, pl_entry, sendPicks, nudge, paging, results pager, offline
 ════════════════════════════════════════════════════════════
 - Tabs: Predict (viewPredict), Table (viewTable), Results (viewResults),
   Stats (viewStats). boot → hydrateFromCache → refresh → render.
@@ -218,6 +218,10 @@ KEYWORDS: views, tabs, SB, LS, cache, bulk string, entry, pl_entry, sendPicks, n
 - sendPicks runs batches one at a time, in order, so two quick taps land
   in the order they were made.
 - Results pages through matchdays with the same ‹ › bar as Predict.
+- Offline (state.offline): set by a failed fetch or the browser's offline
+  event, cleared by the next good refresh; the online event triggers one.
+  Pick buttons and Apply grey out and an amber banner says so. The
+  one-at-a-time run still works and is kept in pl_entry until it lands.
 - Bulk string: parseBulk/paintBulk/applyBulk map one character per open
   fixture in the week shown; `_` skips. Won't apply typos or over-length.
   "Copy my string" gives it back.
