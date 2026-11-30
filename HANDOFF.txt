@@ -1,0 +1,256 @@
+PREMIER LEAGUE PREDICTIONS — SYSTEM HANDOFF
+Author: Tobias Unwin. Public repo. Nothing from Pathway belongs in this file.
+
+════════════════════════════════════════════════════════════
+USING THIS DOCUMENT
+════════════════════════════════════════════════════════════
+Navigate by the index. Load §0 plus the sections the task touches. Each section
+is single-topic with a KEYWORDS line. Open work lives in §13. Cross-refs are
+§N (Name). Code is cited by identifier, never by line number. Where this
+disagrees with the code, the code wins and this is stale.
+
+════════════════════════════════════════════════════════════
+SECTION INDEX
+════════════════════════════════════════════════════════════
+§0   Global Invariants
+§1   Architecture & Deploy
+§2   Data Model
+§3   Read/Write Security (the kick-off rules)
+§4   Sign-in, Codes & Admin
+§5   Leagues & League Privacy
+§6   Two Tiers of Truth (history vs picks)
+§7   Fixture Sync
+§8   Backfill & Chat Import
+§9   App Structure (index.html)
+§10  Home-screen App & Icons
+§11  SQL Files & Run Order
+§12  Tooling: bolitho, git, surfaces
+§13  Open Items
+
+════════════════════════════════════════════════════════════
+§0  GLOBAL INVARIANTS
+KEYWORDS: rules, invariants, kick-off, security, public repo, service key
+════════════════════════════════════════════════════════════
+1. Kick-off rules are enforced in Postgres, never in the page. The page is
+   static and anyone can open its console. No pick is WRITTEN after kick-off
+   (pl_still_open inside pl_predict_batch) and no pick is READ before it
+   (pl_picks_public). §3.
+2. pl_predictions has RLS on and NO policies. Anon reaches it only through
+   pl_picks_public, pl_my_picks and pl_predict_batch. Never add a policy.
+3. The service-role key and the football-data token live only in GitHub repo
+   secrets. Anything needing them runs in Actions. §7, §8.
+4. A prediction belongs to a player, not a league. Leagues scope who you're
+   ranked against and from when; they never change what was predicted. §5.
+5. pl_history is the authority on SCORES; pl_predictions is the authority on
+   PICKS only on verified days. Never mix them. §6.
+6. Every paged read needs a deterministic order= with a tiebreak (PostgREST
+   caps responses at 1000 rows). §9.
+7. The repo is public. Chat exports, the spreadsheet, map.json and import
+   reports are never committed.
+8. Admin checks are re-done server-side in every admin function; hiding a
+   button is never the control. §4.
+
+════════════════════════════════════════════════════════════
+§1  ARCHITECTURE & DEPLOY
+KEYWORDS: GitHub Pages, static, no build, Supabase, project ref, deploy
+════════════════════════════════════════════════════════════
+- index.html is the whole app: no framework, no build step, no dependencies.
+  GitHub Pages serves main as is, so a push to main is a deploy.
+- Database: Supabase project iyojwrkfqcxpwdoigmuz (shared with the whist
+  scorekeeper). The URL and anon key are in index.html's SB object.
+- Fixtures/results arrive via GitHub Actions (§7); history via the SQL
+  editor (§6, §8).
+- Sibling project: whist scorekeeper — same storage model and trust model.
+
+════════════════════════════════════════════════════════════
+§2  DATA MODEL
+KEYWORDS: tables, pl_fixtures, pl_players, pl_predictions, pl_history, pl_leagues
+════════════════════════════════════════════════════════════
+- pl_fixtures — id = football-data.org match id (backfilled seasons use a
+  derived id, §8). season text '2026/27', matchday, kickoff_utc,
+  kickoff_original (first time ever seen, never overwritten), home/away,
+  short names, status, goals, result (generated H/A/D). Written only by the
+  service key.
+- pl_players — id uuid, name, norm_name (unique, lower/trim), pin, is_admin.
+  Anon has no SELECT; roster via pl_players_public (id, name).
+- pl_predictions — (player_id, fixture_id) PK, pick H/A/D, timestamps.
+- pl_history — (player_id, season, played_on) PK, correct, matches,
+  recovered, verified. §6.
+- pl_leagues — name, norm_name unique, starts_on (null = all time), sort.
+- pl_league_members — (league_id, player_id).
+
+════════════════════════════════════════════════════════════
+§3  READ/WRITE SECURITY (THE KICK-OFF RULES)
+KEYWORDS: pl_still_open, pl_picks_public, pl_predict_batch, RLS, peeking, back-dating
+════════════════════════════════════════════════════════════
+- Write path: pl_predict_batch (security definer) is the only way in. It
+  checks the player's code and pl_still_open per fixture and reports per
+  fixture what it accepted, so the app can name what was refused and why.
+- pl_still_open(fid): now() < kickoff_utc and status not POSTPONED,
+  CANCELLED or SUSPENDED.
+- Read path: pl_picks_public withholds the pick until now() >= kickoff_utc
+  and exposes only presence before then (the initials markers).
+- Own picks: pl_my_picks(player, pin) returns one player's own picks, only
+  to whoever holds that code, so they follow you between devices.
+- Moved kick-offs: the lock follows the CURRENT kickoff_utc. A fixture
+  pulled earlier shrinks the window; the app shows an amber warning with the
+  original time.
+- History: the original design used anon insert/update policies; it failed
+  on a table with no SELECT policy and was replaced by the function
+  (fix-write-path.sql).
+
+════════════════════════════════════════════════════════════
+§4  SIGN-IN, CODES & ADMIN
+KEYWORDS: pin, four-digit code, pl_login, admin, pl_create_player, pl_roster, brute force
+════════════════════════════════════════════════════════════
+- Each player has a four-digit code, checked only in the database. The code
+  travels with every write (ids are visible in the picks view).
+- pl_login(name, pin) returns the player on a match; every failed check in
+  the code-checking functions sleeps 0.4s (a brute force takes ~90 min).
+- NOT real authentication: public anon key, 10,000 codes. Real security
+  would mean Supabase Auth.
+- Admin only: pl_create_player (generates the code, shown once),
+  pl_roster (everyone's codes). The admin flag is re-checked server-side.
+- The bootstrap admin code is the only one typed by hand, in add-logins.sql.
+
+════════════════════════════════════════════════════════════
+§5  LEAGUES & LEAGUE PRIVACY
+KEYWORDS: league, starts_on, membership, pl_my_leagues, pl_all_leagues, Everyone, selector
+════════════════════════════════════════════════════════════
+- Seeded: OG Predictions (starts_on null, back to 2021), AMM Senior League,
+  Predictions 26', Unwin Family. Only OG reaches back; every other league,
+  including new ones, starts at pl_season_start().
+- The league selector (all four tabs) never changes which fixtures show. It
+  scopes initials, the week tally, the 12-hour nudge, and all of Table,
+  Results and Stats. The season selector narrows to the league's span.
+- Default: the first league by sort that you're in; the choice sticks to
+  the device (localStorage key pl_league).
+- Privacy: pl_leagues / pl_league_members have RLS with no policies.
+  pl_my_leagues(player, pin) returns your leagues and their members;
+  pl_all_leagues(admin, pin) returns all of them for the admin panel.
+  "Everyone" ignores membership and is admin-only by nature.
+- Membership edits: pl_league_set_member, pl_league_create (admin,
+  re-checked server-side).
+
+════════════════════════════════════════════════════════════
+§6  TWO TIERS OF TRUTH
+KEYWORDS: pl_history, verified, pl_verified_days, pl_coverage, spreadsheet, stats
+════════════════════════════════════════════════════════════
+- The group spreadsheet (2020 on) is correct about scores and lives in
+  pl_history: points, standings, season totals, the cumulative chart.
+- Picks rebuilt from chat are ~93% complete. A player-day is verified when
+  every fixture that day was recovered AND the rebuilt correct count matches
+  the sheet. 1,152 of 1,737 player-days qualify.
+- Stats tab (how someone predicts) reads verified days only, via
+  pl_verified_days, and shows coverage from pl_coverage.
+- Live season: the app recorded every pick, so both tiers are the same.
+
+════════════════════════════════════════════════════════════
+§7  FIXTURE SYNC
+KEYWORDS: sync-fixtures, football-data.org, cron, Actions, season rollover, 60 days
+════════════════════════════════════════════════════════════
+- scripts/sync-fixtures.mjs, run by .github/workflows/sync-fixtures.yml at
+  17 minutes past every third hour, plus manual dispatch with an optional
+  season year.
+- Secrets: FOOTBALL_DATA_TOKEN, SUPABASE_URL, SUPABASE_SERVICE_KEY.
+- Season picks itself (July onward = new season); PL_SEASON overrides.
+- GitHub disables scheduled workflows after 60 days of repo inactivity;
+  stale fixtures in summer means re-arm with a manual dispatch.
+
+════════════════════════════════════════════════════════════
+§8  BACKFILL & CHAT IMPORT
+KEYWORDS: backfill, football-data.co.uk, import-chat, verify-against-sheet, build-history, Snapchat, WhatsApp
+════════════════════════════════════════════════════════════
+- Past fixtures: football-data.co.uk CSVs (no key). backfill-fixtures.yml
+  (manual, dry run by default) runs scripts/backfill-fixtures.mjs. Ids are
+  derived from season + date + teams in scripts/lib/pl-csv.mjs — shared with
+  the importer, which is what keeps imported picks pointing at real rows.
+  Kick-offs converted UK local → UTC with BST; matchday inferred.
+- Picks: scripts/import-chat.mjs reads Snapchat (Aug 2021 – 22 Dec 2024)
+  and WhatsApp (25 Dec 2024 on) with a name map, and writes a TSV report,
+  a per-matchday TSV and an SQL file to paste into the editor. Touches
+  nothing itself.
+- Rules learned the hard way: a batch covers whole days; only whole
+  messages count; full caps only; off-season messages are another
+  competition; a string longer than ten is celebration.
+- Check: scripts/verify-against-sheet.mjs. The last number (fully recovered
+  player-days matching the sheet) must be ≥ ~95%; strike rates should sit at
+  40–55%.
+- History rows: scripts/build-history.mjs → pl_history.
+- backfill-predictions.sql: spreadsheet staging path with pl_teamkey.
+
+════════════════════════════════════════════════════════════
+§9  APP STRUCTURE (index.html)
+KEYWORDS: views, tabs, SB, LS, cache, bulk string, entry, nudge, paging
+════════════════════════════════════════════════════════════
+- Tabs: Predict (viewPredict), Table (viewTable), Results (viewResults),
+  Stats (viewStats). boot → hydrateFromCache → refresh → render.
+- SB: the Supabase REST wrapper; SB.get pages with Range headers.
+- LS: localStorage mirror. Cache keys pl_cache_* (fixtures, picks, mine,
+  players, history, leagues, members) let a cold launch show last state.
+  pl_pending holds unsent picks. Identity in pl_me / pl_name / pl_pin /
+  pl_admin.
+- Order: kick-off, then home team alphabetically (byKickoff).
+- Predict pages one matchweek at a time (openWeeks, currentWeek,
+  weekFixtures).
+- Entry: startEntry/viewEntry/wireEntry — one fixture per screen, h/d/a
+  keys, picks held locally and sent in one call by flushEntry/sendPicks.
+- Bulk string: parseBulk/paintBulk/applyBulk map one character per open
+  fixture in the week shown; `_` skips. Won't apply typos or over-length.
+  "Copy my string" gives it back.
+- Nudge: nudgeBanner names anyone missing a call within 12 hours of
+  kick-off, scoped to the league.
+- Late joiners: deadlines missed only count after a player's first pick.
+
+════════════════════════════════════════════════════════════
+§10  HOME-SCREEN APP & ICONS
+KEYWORDS: manifest, PWA, apple-touch-icon, make-icons, standalone
+════════════════════════════════════════════════════════════
+- manifest.json uses RELATIVE paths only, so it works under the project
+  Pages path. Absolute paths would 404.
+- iOS ignores manifest icons and reads apple-touch-icon.png.
+- Icons are generated by scripts/make-icons.mjs (raw PNG writer, H/D/A
+  bars). Change colours there and re-run; don't hand-edit the PNGs.
+- No service worker: needs a connection to start and to save.
+
+════════════════════════════════════════════════════════════
+§11  SQL FILES & RUN ORDER
+KEYWORDS: schema.sql, migration order, fix-write-path, add-logins, leagues, league-privacy, history, diagnose
+════════════════════════════════════════════════════════════
+All re-runnable, all run in the Supabase SQL editor, in this order:
+  1. schema.sql
+  2. fix-write-path.sql
+  3. add-logins.sql      (change the bootstrap code first)
+  4. own-picks.sql
+  5. leagues.sql
+  6. league-privacy.sql
+  7. history.sql         (then load build-history output)
+Utility: diagnose.sql (read-only; "why does it think the match has
+started?"), backfill-predictions.sql (§8).
+
+════════════════════════════════════════════════════════════
+§12  TOOLING: BOLITHO, GIT, SURFACES
+KEYWORDS: bolitho, projects.lua, prefix, github-personal, ssh, includeIf, surfaces
+════════════════════════════════════════════════════════════
+- Bolitho (mac) resolves `pl-predictions/<path>` through the project map in
+  ~/.config/pathway/projects.lua (key → folder). Unprefixed paths resolve
+  against pathway-api, so every path for this repo carries the prefix.
+  The Windows peer has no project map: apply predictions diffs on the mac.
+- Git: clone at ~/pl-predictions, remote git@github-personal:<user>/
+  pl-predictions.git. The SSH host alias github-personal uses
+  ~/.ssh/id_ed25519_personal, so the personal account never collides with
+  Pathway's HTTPS/keychain login. ~/.gitconfig includeIf for
+  ~/pl-predictions/ loads ~/.gitconfig-personal (noreply email).
+- Surfaces: Zed terminal (git, node scripts), GitHub Actions (anything
+  needing the service key), Supabase SQL editor, browser console on the
+  Pages site (anon reads only).
+
+════════════════════════════════════════════════════════════
+§13  OPEN ITEMS
+KEYWORDS: open, todo, stale, follow-up
+════════════════════════════════════════════════════════════
+- scripts/lib/pl-csv.mjs and backfill-fixtures.mjs comments still name
+  import-whatsapp.mjs; it is now import-chat.mjs.
+- README duplicates much of this file; decide whether README stays the
+  public-facing setup guide and this stays internal.
+- Bolitho's Windows peer has no project map (§12).

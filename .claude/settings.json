@@ -1,0 +1,23 @@
+{
+  "permissions": {
+    "allow": [
+      "Read(**)",
+      "Grep(**)",
+      "Glob(**)"
+    ],
+    "deny": [
+      "Edit",
+      "Write",
+      "Bash",
+      "NotebookEdit",
+      "Read(**/.env)",
+      "Read(**/.env.*)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(**/*_chat.txt)",
+      "Read(**/*.zip)",
+      "Read(.git/**)",
+      "Read(node_modules/**)"
+    ]
+  }
+}
