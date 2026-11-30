@@ -107,8 +107,12 @@ below. If a tool call is blocked, that is expected — surface the change, don't
 - DDL idempotent (IF NOT EXISTS, CREATE OR REPLACE, DROP POLICY IF EXISTS). More than one
   statement → BEGIN; ... COMMIT;.
 - Destructive statements come with the SELECT showing what they hit, first, separately.
-- New or changed SQL goes in the repo's .sql files as well as to me, so the files stay
-  the record of what was run. Note the run order in HANDOFF §11.
+- SQL comes to me as standalone snippets to paste into the SQL editor, never as edits to
+  the repo's .sql files: those are a frozen baseline. A changed function or policy comes
+  whole (CREATE OR REPLACE / DROP POLICY IF EXISTS + CREATE, plus grants); never "re-run
+  file X".
+- Log every snippet in HANDOFF §11 (SQL Files & Run Order) in the same piece of work:
+  date, label, objects created, changed or dropped.
 
 # Secrets & private data
 - SUPABASE_SERVICE_KEY and FOOTBALL_DATA_TOKEN live only in repo secrets. Never in the

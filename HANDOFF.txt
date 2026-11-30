@@ -49,8 +49,11 @@ KEYWORDS: rules, invariants, kick-off, security, public repo, service key
    reports are never committed.
 8. Admin checks are re-done server-side in every admin function; hiding a
    button is never the control. §4.
-9. Each function and policy is defined in exactly one .sql file, in its
-   current form. Re-running any file must never undo a later one. §11.
+9. The .sql files are a baseline frozen on 30 Nov 2026: within it, each
+   function and policy is defined in exactly one file and re-running a
+   file never undoes a later one. Changes since are snippets run in the
+   SQL editor and logged in §11, so the live database is ahead of the
+   files and re-running a file can undo a snippet. §11.
 
 ════════════════════════════════════════════════════════════
 §1  ARCHITECTURE & DEPLOY
@@ -258,11 +261,12 @@ KEYWORDS: manifest, PWA, service worker, sw.js, offline, apple-touch-icon, make-
 
 ════════════════════════════════════════════════════════════
 §11  SQL FILES & RUN ORDER
-KEYWORDS: schema.sql, migration order, fix-write-path, add-logins, leagues, league-privacy, history, diagnose
+KEYWORDS: schema.sql, migration order, fix-write-path, add-logins, leagues, league-privacy, history, diagnose, snippets, SQL change log, frozen baseline
 ════════════════════════════════════════════════════════════
-All re-runnable, all run in the Supabase SQL editor, in this order. A
-re-run never undoes a later file (§0.9). pl_pin_ok lives in
-add-logins.sql, so own-picks, leagues and league-privacy come after it.
+Baseline, frozen 30 Nov 2026: only for building a fresh database. All
+re-runnable, all run in the Supabase SQL editor, in this order. Within
+the baseline a re-run never undoes a later file (§0.9). pl_pin_ok lives
+in add-logins.sql, so own-picks, leagues and league-privacy come after it.
   1. schema.sql
   2. fix-write-path.sql
   3. add-logins.sql      (change the bootstrap code first)
@@ -272,6 +276,16 @@ add-logins.sql, so own-picks, leagues and league-privacy come after it.
   7. history.sql         (then load build-history output)
 Utility: diagnose.sql (read-only; "why does it think the match has
 started?"), backfill-predictions.sql (§8).
+
+Since the freeze, changes come as standalone snippets run in the SQL
+editor and are not written back into the files, so the live database is
+ahead of them. Never re-run a baseline file that defines something a
+snippet has since changed: it would put the old version back. The log
+below says what each snippet changed, not the SQL itself, so a fresh
+build from the repo stops at the baseline; export the live database
+(Supabase backups or pg_dump) if a rebuild is ever needed.
+SQL change log (oldest first: date, label, objects):
+- None yet.
 
 ════════════════════════════════════════════════════════════
 §12  TOOLING: BOLITHO, GIT, SURFACES
