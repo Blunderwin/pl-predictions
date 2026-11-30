@@ -138,6 +138,8 @@ grant execute on function pl_league_set_member(uuid, text, uuid, uuid, boolean) 
 grant execute on function pl_league_create(uuid, text, text, date)              to anon, authenticated;
 grant execute on function pl_league_set_start(uuid, text, uuid, date)           to anon, authenticated;
 
+notify pgrst, 'reload schema';
+
 
 -- ---------- Check ----------
 select l.name, l.starts_on, count(m.player_id) as members,

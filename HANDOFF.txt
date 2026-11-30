@@ -142,9 +142,11 @@ KEYWORDS: league, starts_on, membership, pl_my_leagues, pl_all_leagues, Everyone
   "Everyone" ignores membership and is admin-only by nature.
 - Membership edits: pl_league_set_member, pl_league_create (admin,
   re-checked server-side).
-- Start date: pl_league_set_start (admin) sets starts_on from the date box
-  under each league in Account; clearing it means all time. Results before
-  it drop out of that league's Table and Stats; picks are untouched.
+- Start date: pl_league_set_start (admin). Under each league in Account,
+  a date box with Set (saves starts_on) and All time (clears it). It saves
+  only on a tap: saving on change fired on every keystroke in Mac date
+  boxes. Results before the date drop out of that league's Table and
+  Stats; picks are untouched.
 - leagues.sql seeds the four leagues and their first members once; a
   re-run leaves start dates and memberships alone.
 

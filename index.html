@@ -758,8 +758,12 @@ function viewIdentity(){
       const ids = leagueMemberIds(l.id);
       return `<div class="leaguerow">
       <div class="lname">${esc(l.name)} <span class="sub">${l.starts_on ? `counts from ${esc(l.starts_on)}` : "all time"}</span></div>
-      <input type="date" data-league-start="${esc(l.id)}" value="${esc(l.starts_on||"")}"
-        aria-label="${esc(l.name)} start date" style="margin-bottom:7px" />
+      <div class="row" style="margin-bottom:7px">
+        <input type="date" data-league-start="${esc(l.id)}" value="${esc(l.starts_on||"")}"
+          aria-label="${esc(l.name)} start date" />
+        <button class="btn sm" data-league-save="${esc(l.id)}" style="flex:0 0 auto">Set</button>
+        <button class="btn sm ghost" data-league-clear="${esc(l.id)}" style="flex:0 0 auto">All time</button>
+      </div>
         <div class="chip-row">${state.players.map(p=>
           `<button class="chip" data-league-toggle="${esc(l.id)}" data-player="${esc(p.id)}"
              aria-pressed="${ids.has(p.id)}">${esc(p.name)}</button>`).join("")}</div>
@@ -855,18 +859,25 @@ function wireIdentity(){
     }catch(e){ toast(rpcMessage(e) || "Couldn't change that.", true); b.disabled = false; }
   });
 
-  $$("[data-league-start]").forEach(inp=> inp.onchange = async ()=>{
-    inp.disabled = true;
+  const setStart = async (id, value, btn)=>{
+    btn.disabled = true;
     try{
       await SB.rpc("pl_league_set_start", { p_admin:state.me, p_admin_pin:state.pin,
-        p_league:inp.dataset.leagueStart, p_starts_on:inp.value || null });
+        p_league:id, p_starts_on:value || null });
+      toast(value ? `Counts from ${value}.` : "Counts all time.");
       await refresh(true);
-      render();
     }catch(e){
+      console.warn(e);
       toast(rpcMessage(e) || "Couldn't change that date.", true);
-      inp.value = inp.defaultValue; inp.disabled = false;
+      btn.disabled = false;
     }
+  };
+  $$("[data-league-save]").forEach(b=> b.onclick = ()=>{
+    const inp = $(`[data-league-start="${b.dataset.leagueSave}"]`);
+    if(!inp || !inp.value) return toast("Pick a date first.", true);
+    setStart(b.dataset.leagueSave, inp.value, b);
   });
+  $$("[data-league-clear]").forEach(b=> b.onclick = ()=> setStart(b.dataset.leagueClear, null, b));
 
   const addL = $("#addLeague");
   if(addL) addL.onclick = async ()=>{
