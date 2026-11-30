@@ -7,3 +7,6 @@ node_modules/
 *.tsv
 *_chat.txt
 *.zip
+*.xlsx
+map.json
+chat-import-report.sql
