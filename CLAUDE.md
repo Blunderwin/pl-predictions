@@ -97,8 +97,9 @@ below. If a tool call is blocked, that is expected — surface the change, don't
   gh auth login, logging out, or an HTTPS remote. Pathway stays on Unwin-PEC over HTTPS.
 - Deploy = push to main. GitHub Pages serves index.html as is; there is no build step.
 - Anything needing the service key runs in GitHub Actions (Run workflow), never locally.
-- Supabase SQL editor for SQL. The Supabase connector in my sessions is PATHWAY'S project:
-  don't use it here unless it reports project iyojwrkfqcxpwdoigmuz.
+- Supabase SQL editor for SQL writes. For read-only lookups use the personal-db MCP
+  (read-only, project iyojwrkfqcxpwdoigmuz) yourself instead of handing me a SELECT. The
+  claude.ai Supabase connector is PATHWAY'S project: never use it here.
 - Browser console on the live Pages site for anon reads through SB.
 
 # SQL
