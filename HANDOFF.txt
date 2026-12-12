@@ -302,6 +302,13 @@ SQL change log (oldest first: date, label, objects):
   (project-wide, shared with whist).
 - 12 Dec 2026, pl reminders schedule: cron job pl-remind, every 10
   minutes, posts {run:true} to the pl-remind Edge Function.
+- 12 Dec 2026, pl reminders cron key fix: re-scheduled cron job
+  pl-remind with the real anon key (the first one held the dashboard's
+  masked copy, so every run got 401). §14.
+- 12 Dec 2026, pl reminders cron key fix (retry): the editor masks any
+  pasted eyJ… token as ••• and stores the dots, so the key is joined
+  from fragments at run time with format(). Check cron.job for '•'
+  after any edit to the job. §14.
 
 ════════════════════════════════════════════════════════════
 §12  TOOLING: BOLITHO, GIT, SURFACES
@@ -337,7 +344,7 @@ KEYWORDS: open, todo, stale, follow-up
 
 ════════════════════════════════════════════════════════════
 §14  PUSH REMINDERS
-KEYWORDS: push, notifications, Web Push, reminders, pl-remind, PL_VAPID_JWK, pg_cron, pg_net, pl_push_subs, pl_push_sent, pl_push_sub, pl_push_unsub, pl_push__due, pl_push__gone, pushSubscribe, pushOff, pushSync, pushPanel, offerPush, modal, notificationclick, plPredict
+KEYWORDS: push, notifications, Web Push, reminders, pl-remind, PL_VAPID_JWK, pg_cron, pg_net, pl_push_subs, pl_push_sent, pl_push_sub, pl_push_unsub, pl_push__due, pl_push__gone, pushSubscribe, pushOff, pushSync, pushPanel, offerPush, pushPhone, modal, notificationclick, plPredict, shared origin
 ════════════════════════════════════════════════════════════
 Status: built Dec 2026, ported from the whist app's push invites; not
 yet tried on a real phone.
@@ -353,8 +360,16 @@ rearranged fixture keeps its old matchday, whose reminders are usually
 spent, so stragglers get none.
 Platforms: Chrome, Edge, Firefox (Android, desktop) and Mac Safari;
 iPhone and iPad only from the Home Screen app (iOS 16.4+). The
-permission prompt comes only from a tap; once blocked, only the phone's
-settings undo it.
+permission prompt comes only from a tap; once blocked, only the
+browser's or phone's settings undo it.
+Shared origin: the page is served from blunderwin.github.io, as is the
+whist app (/Whist/), and a browser keeps one notification permission
+per origin, so allowing or blocking in either does both (pushSync then
+turns reminders off here). Service workers and subscriptions are per
+path, so each app's pushes stay its own; iOS Home Screen apps keep a
+permission each. The blocked messages say "this site" for that reason.
+A custom domain per app would separate them; not done, as a new origin
+starts with empty localStorage.
 Page (index.html):
 - pushSubscribe(ask): asks permission, gets the public key from
   pl-remind ({key:true}), subscribes (again if the key changed), saves
@@ -368,9 +383,10 @@ Page (index.html):
   saying why not (Safari on iPhone, no push, blocked).
 - offerPush: the "Turn on reminders?" modal, once per player per device; shown 1s after the first refresh (on boot and after sign-in), with every condition re-checked when it fires
   (pl_push_offered), after boot's refresh and after sign-in. Skipped
-  offline, mid-entry, when blocked or already on, and in Safari on
-  iPhone. Turn on is the tap the permission prompt needs; No thanks is
-  final for the modal, Account keeps the button.
+  offline, mid-entry, when blocked or already on, in Safari on iPhone,
+  and off phones (pushPhone: iPhone, iPad or Android; desktop keeps
+  Account's button, Dec 2026). Turn on is the tap the permission prompt
+  needs; No thanks is final for the modal, Account keeps the button.
 - Tapping a notification: sw.js focuses an open window and posts
   {plPredict:true} (Predict, unless mid-entry), else opens the app.
 Server:
@@ -396,5 +412,11 @@ Server:
   defaults (24h / 1h); change them with a CREATE OR REPLACE.
 - pl_push_sub checks the code (pl_pin_ok), accepts only known push
   services (FCM, Apple, Mozilla, Windows) and keeps 5 devices a player.
-Testing: turn on in Account, post {run:true} from the live site's
-console, then read pl_push_sent.
+Testing: {test:true, player, pin} to pl-remind checks the code and
+sends "Test reminder" to every device of that player now, returning
+each push service's status (201 good, 410 stale, 400/403 signing or
+encryption). Run it from the app's console (Web Inspector on the
+Home Screen app for iPhone) with state.me and state.pin. For the real
+path, read net._http_response (cron's replies) and pl_push_sent.
+History: the cron job's first key was the dashboard's masked copy,
+so every run 401'd until it was re-scheduled on 12 Dec 2026.

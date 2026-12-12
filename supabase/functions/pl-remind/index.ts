@@ -77,6 +77,13 @@ async function rpc(fn, args){
   if(!r.ok){ let m = t; try{ m = JSON.parse(t).message || t; }catch(_){} throw new Error(m || ("HTTP " + r.status)); }
   return t ? JSON.parse(t) : null;
 }
+async function table(path){
+  const h = { apikey:SB_KEY };
+  if(SB_KEY.startsWith("eyJ")) h.Authorization = "Bearer " + SB_KEY;
+  const r = await fetch(`${SB_URL}/rest/v1/${path}`, { headers:h });
+  if(!r.ok) throw new Error((await r.text()) || ("HTTP " + r.status));
+  return r.json();
+}
 const reply = (o, status = 200)=> new Response(JSON.stringify(o), { status, headers:{ ...CORS, "Content-Type":"application/json" } });
 
 function message(r){
@@ -92,6 +99,17 @@ Deno.serve(async req=>{
   try{ b = (await req.json()) || {}; }catch(_){}
   if(!VAPID || !VAPID.d) return reply({ error:"Reminders aren't set up on the server yet." }, 500);
   if(b.key){ await vapidKey(); return reply({ key:pubKey }); }
+  if(b.test){
+    try{
+      if(!(await rpc("pl_pin_ok", { p_player:b.player, p_pin:String(b.pin || "") }))) return reply({ error:"Wrong code." }, 403);
+      const subs = await table(`pl_push_subs?player_id=eq.${encodeURIComponent(b.player)}&select=endpoint,p256dh,auth`);
+      const text = JSON.stringify({ title:"Test reminder", body:"Reminders are working on this device.", tag:"pl-test" });
+      const results = await Promise.all(subs.map(s=> push(s, text, 300, "high").then(st=> ({ host:new URL(s.endpoint).host, status:st }), e=> ({ host:new URL(s.endpoint).host, error:String(e) }))));
+      return reply({ subs:subs.length, results });
+    }catch(e){
+      return reply({ error:String(e && e.message || e) }, 500);
+    }
+  }
   if(!b.run) return reply({ error:"Nothing to do." }, 400);
   try{
     const due = (await rpc("pl_push__due", {})) || [];
