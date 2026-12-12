@@ -36,3 +36,20 @@ self.addEventListener("fetch", e => {
     })));
   }
 });
+
+self.addEventListener("push", e => {
+  let d = {};
+  try{ d = e.data ? e.data.json() : {}; }catch{}
+  e.waitUntil(self.registration.showNotification(d.title || "Predictions",
+    { body: d.body || "", tag: d.tag || "pl", renotify: true, icon: "icon-192.png" }));
+});
+
+self.addEventListener("notificationclick", e => {
+  e.notification.close();
+  const scope = new URL(self.registration.scope);
+  e.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(cs => {
+    const c = cs.find(w => new URL(w.url).pathname.startsWith(scope.pathname));
+    if(c){ c.postMessage({ plPredict: true }); return c.focus(); }
+    return self.clients.openWindow(scope.href);
+  }));
+});

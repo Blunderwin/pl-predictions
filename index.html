@@ -278,6 +278,11 @@
     background:var(--chalk);color:var(--ink);font-weight:600;font-size:13.5px;
     padding:10px 16px;border-radius:var(--r);max-width:88vw;text-align:center}
   .toast.bad{background:var(--no);color:#fff}
+  .modal{position:fixed;inset:0;z-index:90;background:rgba(0,0,0,.6);display:grid;place-items:center;padding:20px}
+  .modal .dialog{background:var(--paper);border:1px solid var(--rule);border-radius:var(--r);padding:18px;max-width:380px;width:100%}
+  .modal .dialog h2{font-size:15px;letter-spacing:.18em;text-transform:uppercase}
+  .modal .dialog .sub{color:var(--ash);font-size:13.5px;margin-top:8px}
+  .modal .dialog .err{color:var(--no);font-size:13px;margin-top:8px}
   .namelist{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0}
   .namelist button{background:transparent;border:1px solid var(--rule);color:var(--chalk);
     border-radius:var(--r);padding:9px 15px;font-size:15px;font-weight:500}
@@ -381,7 +386,7 @@ const K = { me:"pl_me", pin:"pl_pin", name:"pl_name", admin:"pl_admin", pending:
             fixtures:"pl_cache_fixtures", players:"pl_cache_players", picks:"pl_cache_picks",
             history:"pl_cache_history", mine:"pl_cache_mine",
             leagues:"pl_cache_leagues", members:"pl_cache_members", league:"pl_league",
-            entry:"pl_entry" };
+            entry:"pl_entry", push:"pl_push", pushOffered:"pl_push_offered" };
 
 /* Dependency-free PostgREST client. Same shape as the whist app's
    adapter: reads fall back to the local mirror, writes go through
@@ -547,6 +552,8 @@ async function boot(){
   else LS.del(K.entry);
   render();
   await refresh(true);
+  pushSync();
+  offerPush();
 }
 
 function hydrateFromCache(){
@@ -784,6 +791,7 @@ function viewIdentity(){
         <button class="btn ghost" id="closeId">Back</button>
         <button class="btn ghost" id="signOut">Sign out</button>
       </div>
+      ${pushPanel()}
       ${admin}
     </section>`;
   }
@@ -825,6 +833,15 @@ function wireIdentity(){
     state.loginName = null; state.newPlayer = null; state.rosterCodes = null;
     forgetPlayer();
     [K.me, K.pin, K.name, K.admin].forEach(k=> LS.del(k));
+    render();
+  });
+
+  $("#pushBtn") && ($("#pushBtn").onclick = async (ev)=>{
+    ev.currentTarget.disabled = true;
+    try{
+      if(pushOn()){ await pushOff(); toast("Reminders off."); }
+      else{ await pushSubscribe(true); toast("Reminders on."); }
+    }catch(e){ toast(rpcMessage(e) || e.message || "Couldn't change reminders.", true); }
     render();
   });
 
@@ -912,6 +929,7 @@ function forgetPlayer(){
   state.leagueChosen = false;
   state.entry = null;
   [K.pending, K.mine, K.leagues, K.members, K.league, K.entry].forEach(k => LS.del(k));
+  if(LS.get(K.push)) pushOff();
 }
 
 function refreshSignIn(){
@@ -934,6 +952,7 @@ async function signIn(){
     forgetPlayer();                              // whoever was signed in before
     render();
     await refresh(true);                         // their leagues and their own picks, not the last person's
+    offerPush();
   }catch(e){
     console.warn("login failed:", e);
     toast("Couldn't reach the database.", true);
@@ -945,6 +964,105 @@ async function signIn(){
 function rpcMessage(e){
   const m = String(e).match(/"message":"([^"]+)"/);
   return m ? m[1] : null;
+}
+
+/* ---------------------------------------------------------------
+   6b. REMINDERS
+   Web Push, opt-in per device. pl-remind (an Edge Function pg_cron
+   runs every 10 minutes) decides who is due and sends; the page only
+   signs this device up and down. HANDOFF §14.
+   --------------------------------------------------------------- */
+const PUSH_FN   = ()=> CONFIG.supabase.url.replace(/\/$/,"") + "/functions/v1/pl-remind";
+const PUSH_WHAT = "A notification when you've still got calls to make: a day before the first one kicks off, and again an hour before.";
+const pushCan   = ()=> "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const pushIOS   = ()=> /iPhone|iPad/.test(navigator.userAgent||"") || (/Macintosh/.test(navigator.userAgent||"") && navigator.maxTouchPoints > 1);
+const pushApp   = ()=> !!(window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone);
+const pushOn    = ()=> !!state.me && LS.get(K.push) === state.me && pushCan() && Notification.permission === "granted";
+const pushB64   = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/,"");
+const pushBytes = s => { s = String(s).replace(/-/g,"+").replace(/_/g,"/"); s += "===".slice((s.length+3)%4); return Uint8Array.from(atob(s), c => c.charCodeAt(0)); };
+
+async function pushSubscribe(ask){
+  if(ask && Notification.permission !== "granted" && await Notification.requestPermission() !== "granted")
+    throw new Error(Notification.permission === "denied"
+      ? "Notifications are blocked for this app. Allow them in the phone's settings, then try again."
+      : "Notifications weren't allowed.");
+  const me = state.me, pin = state.pin;
+  if(Notification.permission !== "granted" || !me || !pin) return false;
+  const res = await fetch(PUSH_FN(), { method:"POST", headers:SB._h(), body:JSON.stringify({ key:true }) });
+  const key = ((await res.json().catch(()=> null)) || {}).key;
+  if(!key) throw new Error("Reminders aren't set up on the server yet.");
+  const reg = await Promise.race([navigator.serviceWorker.ready,
+    new Promise((_, no)=> setTimeout(()=> no(new Error("The app isn't ready yet. Reload and try again.")), 10000))]);
+  let sub = await reg.pushManager.getSubscription();
+  const was = sub && sub.options && sub.options.applicationServerKey;
+  if(sub && was && pushB64(was) !== key){ await sub.unsubscribe(); sub = null; }
+  if(!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey:pushBytes(key) });
+  await SB.rpc("pl_push_sub", { p_player:me, p_pin:pin, p_endpoint:sub.endpoint,
+    p_p256dh:pushB64(sub.getKey("p256dh")), p_auth:pushB64(sub.getKey("auth")) });
+  LS.set(K.push, me);
+  return true;
+}
+
+async function pushOff(){
+  LS.del(K.push);
+  let endpoint = null;
+  try{
+    const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+    const sub = reg && await reg.pushManager.getSubscription();
+    if(sub){ endpoint = sub.endpoint; await sub.unsubscribe(); }
+  }catch(e){ console.warn("Push unsubscribe failed:", e); }
+  if(endpoint){
+    try{ await SB.rpc("pl_push_unsub", { p_endpoint:endpoint }); }
+    catch(e){ console.warn("pl_push_unsub failed:", e); }
+  }
+}
+
+function pushSync(){
+  const on = LS.get(K.push);
+  if(!on) return;
+  if(on !== state.me || !pushCan() || Notification.permission !== "granted"){ pushOff(); return; }
+  if(!state.offline) pushSubscribe(false).catch(e => console.warn("Push refresh failed:", e));
+}
+
+function pushPanel(){
+  const head = `<h3 class="sect">Reminders</h3>`;
+  const note = s => head + `<div class="sub">${s}</div>`;
+  if(pushIOS() && !pushApp()) return note("On iPhone, reminders need the app on the Home Screen: in Safari tap Share, then Add to Home Screen, and open it from there.");
+  if(!pushCan()) return note("This browser can't show notifications.");
+  if(Notification.permission === "denied") return note("Notifications are blocked for this app. Allow them in the phone's settings, then come back here.");
+  const on = pushOn();
+  return head + `<div class="sub">${on ? "On for this device. " : ""}${PUSH_WHAT}</div>
+    <div class="row" style="margin-top:10px">
+      <button class="btn sm${on ? " ghost" : ""}" id="pushBtn" ${state.offline ? "disabled" : ""}>${on ? "Turn off" : "Turn on"}</button>
+    </div>`;
+}
+
+function offerPush(){
+  if(!state.me || state.offline || state.entry || !pushCan() || (pushIOS() && !pushApp())
+     || Notification.permission === "denied" || pushOn() || $(".modal")) return;
+  const list = LS.json(K.pushOffered, []);
+  const seen = Array.isArray(list) ? list : [];
+  if(seen.includes(state.me)) return;
+  LS.set(K.pushOffered, JSON.stringify([...seen, state.me].slice(-20)));
+  const el = document.createElement("div");
+  el.className = "modal";
+  el.innerHTML = `<div class="dialog" role="dialog" aria-modal="true" aria-labelledby="pushTitle">
+    <h2 id="pushTitle">Turn on reminders?</h2>
+    <div class="sub">${PUSH_WHAT} Nothing else is sent, and you can turn them off under your name.</div>
+    <div class="err" id="pushErr"></div>
+    <div class="row" style="margin-top:14px">
+      <button class="btn ghost" id="pushNo">No thanks</button>
+      <button class="btn" id="pushYes">Turn on</button>
+    </div>
+  </div>`;
+  document.body.appendChild(el);
+  $("#pushNo", el).onclick = ()=> el.remove();
+  $("#pushYes", el).onclick = async (ev)=>{
+    const b = ev.currentTarget;
+    b.disabled = true;
+    try{ await pushSubscribe(true); el.remove(); toast("Reminders on."); render(); }
+    catch(e){ $("#pushErr", el).textContent = rpcMessage(e) || e.message || String(e); b.disabled = false; }
+  };
 }
 
 /* ---------------------------------------------------------------
@@ -2157,7 +2275,15 @@ window.addEventListener("offline", ()=>{ state.offline = true; render(); });
 window.addEventListener("online",  ()=>{ refresh(true, true); });
 // Keeps a copy of the page and fonts so the home-screen icon opens
 // offline on the last data this device saw. See sw.js.
-if("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(()=>{});
+if("serviceWorker" in navigator){
+  navigator.serviceWorker.register("sw.js").catch(()=>{});
+  // A tapped reminder lands here (sw.js): go to Predict unless mid-run.
+  navigator.serviceWorker.addEventListener("message", e => {
+    if(!(e.data && e.data.plPredict) || state.entry) return;
+    state.tab = "predict"; state.identityOpen = false;
+    render(); window.scrollTo(0,0);
+  });
+}
 boot();
 </script>
 </body>

@@ -26,6 +26,7 @@ SECTION INDEX
 §11  SQL Files & Run Order
 §12  Tooling: bolitho, git, surfaces
 §13  Open Items
+§14  Push Reminders
 
 ════════════════════════════════════════════════════════════
 §0  GLOBAL INVARIANTS
@@ -66,6 +67,8 @@ KEYWORDS: GitHub Pages, static, no build, Supabase, project ref, deploy
 - Fixtures/results arrive via GitHub Actions (§7); history via the SQL
   editor (§6, §8).
 - Sibling project: whist scorekeeper — same storage model and trust model.
+- Push reminders: Edge Function pl-remind, posted to by a pg_cron job
+  every 10 minutes (§14).
 
 ════════════════════════════════════════════════════════════
 §2  DATA MODEL
@@ -83,6 +86,9 @@ KEYWORDS: tables, pl_fixtures, pl_players, pl_predictions, pl_history, pl_league
   recovered, verified. §6.
 - pl_leagues — name, norm_name unique, starts_on (null = all time), sort.
 - pl_league_members — (league_id, player_id).
+- pl_push_subs — endpoint PK, player_id, p256dh, auth, created_at,
+  seen_at. pl_push_sent — (player_id, season, matchday, kind) PK,
+  sent_at. Both RLS on, no grants. §14.
 
 ════════════════════════════════════════════════════════════
 §3  READ/WRITE SECURITY (THE KICK-OFF RULES)
@@ -235,6 +241,8 @@ KEYWORDS: views, tabs, SB, LS, cache, bulk string, entry, pl_entry, sendPicks, n
   "Copy my string" gives it back.
 - Nudge: nudgeBanner names anyone missing a call within 12 hours of
   kick-off, scoped to the league.
+- Reminders: pushPanel in Account; offerPush's modal once per player
+  per device (§14).
 - Late joiners: deadlines missed only count after a player's first pick.
 - Season default: the newest season with a settled result
   (seasonsWithData), never All time. A hand-picked season lasts until
@@ -258,6 +266,8 @@ KEYWORDS: manifest, PWA, service worker, sw.js, offline, apple-touch-icon, make-
   cache-first for Google Fonts, never touches Supabase. Offline, the icon
   opens on the last cached data; saving still needs a connection. To
   retire it, ship an sw.js that unregisters itself.
+- sw.js also shows push reminders, and a tap focuses the open app (which
+  jumps to Predict) or opens it (§14).
 
 ════════════════════════════════════════════════════════════
 §11  SQL FILES & RUN ORDER
@@ -285,7 +295,13 @@ below says what each snippet changed, not the SQL itself, so a fresh
 build from the repo stops at the baseline; export the live database
 (Supabase backups or pg_dump) if a rebuild is ever needed.
 SQL change log (oldest first: date, label, objects):
-- None yet.
+- 12 Dec 2026, pl reminders schema: created tables pl_push_subs,
+  pl_push_sent; functions pl_push_sub, pl_push_unsub (anon),
+  pl_push__due, pl_push__gone (service_role only). §14.
+- 12 Dec 2026, extensions for pl reminders: enabled pg_cron and pg_net
+  (project-wide, shared with whist).
+- 12 Dec 2026, pl reminders schedule: cron job pl-remind, every 10
+  minutes, posts {run:true} to the pl-remind Edge Function.
 
 ════════════════════════════════════════════════════════════
 §12  TOOLING: BOLITHO, GIT, SURFACES
@@ -308,19 +324,6 @@ KEYWORDS: bolitho, projects.lua, prefix, github-personal, ssh, includeIf, surfac
 §13  OPEN ITEMS
 KEYWORDS: open, todo, stale, follow-up
 ════════════════════════════════════════════════════════════
-- Parked: push reminders. iOS needs 16.4+ and the home-screen icon, and
-  permission must be asked from a tap. Plan: a subscriptions table (no
-  anon access) plus a save/remove function that checks the code, which
-  also records reminders already sent; a "Turn on reminders" button in
-  Account; a push handler in sw.js that shows the notification and opens
-  Predict when tapped; a sender script on an Actions schedule, which also
-  deletes dead sign-ups. Scheduled runs can be 10-30 min late, so send
-  two reminders: matchday morning, and about 2h before the first kick-off
-  to anyone still missing calls. VAPID: public key in index.html, private
-  key in repo secrets, contact = the repo URL. Generate the key pair once
-  (a one-off node command, pasted straight into secrets). Testing: the
-  DevTools Push button, then a manual "test push to me" workflow, then
-  the iPhone. Existing icons don't need re-adding.
 - Not started: live initials via Supabase Realtime broadcast
   (pl_predictions has no policies, so it needs a trigger); node tests for
   parseBulk and computeSeason; an offline queue for picks.
@@ -329,3 +332,62 @@ KEYWORDS: open, todo, stale, follow-up
 - README duplicates much of this file; decide whether README stays the
   public-facing setup guide and this stays internal.
 - Bolitho's Windows peer has no project map (§12).
+- Push reminders: not yet tried on a real phone; rearranged fixtures
+  get none (§14).
+
+════════════════════════════════════════════════════════════
+§14  PUSH REMINDERS
+KEYWORDS: push, notifications, Web Push, reminders, pl-remind, PL_VAPID_JWK, pg_cron, pg_net, pl_push_subs, pl_push_sent, pl_push_sub, pl_push_unsub, pl_push__due, pl_push__gone, pushSubscribe, pushOff, pushSync, pushPanel, offerPush, modal, notificationclick, plPredict
+════════════════════════════════════════════════════════════
+Status: built Dec 2026, ported from the whist app's push invites; not
+yet tried on a real phone.
+What: a player with reminders on who still has calls to make in a
+matchweek gets at most two notifications for it, aimed at the earliest
+open fixture in that matchweek they haven't called: "early" 24h before
+it, "late" 1h before it. Calling everything stops both. The target is
+the first UNCALLED kick-off, not the matchweek's first: call Saturday,
+forget Monday, and both aim at Monday. Each (player, season, matchday,
+kind) goes once (pl_push_sent); a late send also marks early, so a
+kick-off moved later can't bring an early one after it. Gap: a
+rearranged fixture keeps its old matchday, whose reminders are usually
+spent, so stragglers get none.
+Platforms: Chrome, Edge, Firefox (Android, desktop) and Mac Safari;
+iPhone and iPad only from the Home Screen app (iOS 16.4+). The
+permission prompt comes only from a tap; once blocked, only the phone's
+settings undo it.
+Page (index.html):
+- pushSubscribe(ask): asks permission, gets the public key from
+  pl-remind ({key:true}), subscribes (again if the key changed), saves
+  through pl_push_sub with the code; localStorage pl_push = player id.
+- pushOff: unsubscribes the browser, then pl_push_unsub by endpoint.
+  forgetPlayer calls it, so Sign out and signing in as someone else
+  stop reminders on this device.
+- pushSync, at boot: off if pl_push names another player or permission
+  is gone, else re-subscribes quietly (iOS can drop a subscription).
+- pushPanel: Reminders in Account, with Turn on / Turn off, or a line
+  saying why not (Safari on iPhone, no push, blocked).
+- offerPush: the "Turn on reminders?" modal, once per player per device
+  (pl_push_offered), after boot's refresh and after sign-in. Skipped
+  offline, mid-entry, when blocked or already on, and in Safari on
+  iPhone. Turn on is the tap the permission prompt needs; No thanks is
+  final for the modal, Account keeps the button.
+- Tapping a notification: sw.js focuses an open window and posts
+  {plPredict:true} (Predict, unless mid-entry), else opens the app.
+Server:
+- pl-remind Edge Function (supabase/functions/pl-remind/index.ts),
+  deployed from the dashboard editor, Verify JWT on. Secret
+  PL_VAPID_JWK = {x, y, d} of a P-256 key made in a browser console;
+  the page gets the public half from the function. TTL = time to
+  kick-off; late is urgency high. 404/410 deletes that subscription
+  (pl_push__gone). Rotating: replace the secret; devices re-subscribe
+  on next launch (pushSync sees the key change).
+- pg_cron job pl-remind, every 10 minutes, posts {run:true} through
+  pg_net with the anon key. Anyone with the anon key can post run too;
+  harmless, since only due reminders go and each goes once.
+- pl_push__due claims before it returns, so a failed send is lost, not
+  repeated; the late one still comes. Timings are its p_early / p_late
+  defaults (24h / 1h); change them with a CREATE OR REPLACE.
+- pl_push_sub checks the code (pl_pin_ok), accepts only known push
+  services (FCM, Apple, Mozilla, Windows) and keeps 5 devices a player.
+Testing: turn on in Account, post {run:true} from the live site's
+console, then read pl_push_sent.
