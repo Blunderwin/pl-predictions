@@ -309,6 +309,9 @@ SQL change log (oldest first: date, label, objects):
   pasted eyJ… token as ••• and stores the dots, so the key is joined
   from fragments at run time with format(). Check cron.job for '•'
   after any edit to the job. §14.
+- 12 Dec 2026, pl reminders stale subs: deleted pl_push_subs rows
+  left behind by the PL_VAPID_JWK rotation (old endpoints of players
+  who had re-subscribed). §14.
 
 ════════════════════════════════════════════════════════════
 §12  TOOLING: BOLITHO, GIT, SURFACES
@@ -372,8 +375,9 @@ A custom domain per app would separate them; not done, as a new origin
 starts with empty localStorage.
 Page (index.html):
 - pushSubscribe(ask): asks permission, gets the public key from
-  pl-remind ({key:true}), subscribes (again if the key changed), saves
-  through pl_push_sub with the code; localStorage pl_push = player id.
+  pl-remind ({key:true}), subscribes (again if the key changed, first
+  dropping the old endpoint through pl_push_unsub), saves through
+  pl_push_sub with the code; localStorage pl_push = player id.
 - pushOff: unsubscribes the browser, then pl_push_unsub by endpoint.
   forgetPlayer calls it, so Sign out and signing in as someone else
   stop reminders on this device.
@@ -396,7 +400,10 @@ Server:
   the page gets the public half from the function. TTL = time to
   kick-off; late is urgency high. 404/410 deletes that subscription
   (pl_push__gone). Rotating: replace the secret; devices re-subscribe
-  on next launch (pushSync sees the key change).
+  on next launch (pushSync sees the key change). A device not opened
+  since the rotation has its sends refused, and pl_push__due has already
+  claimed them, so they are lost: rotate well clear of a reminder, or
+  get people to open the app. Rotated 12 Dec 2026.
 - Wording (message in pl-remind): title "KO in N hours" (or
   "N min" under half an hour), body "You haven't done your
   predictions." The time is the real time left, rounded, not a fixed
