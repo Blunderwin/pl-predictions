@@ -996,7 +996,7 @@ async function pushSubscribe(ask){
     new Promise((_, no)=> setTimeout(()=> no(new Error("The app isn't ready yet. Reload and try again.")), 10000))]);
   let sub = await reg.pushManager.getSubscription();
   const was = sub && sub.options && sub.options.applicationServerKey;
-  if(sub && was && pushB64(was) !== key){ await sub.unsubscribe(); sub = null; }
+  if(sub && was && pushB64(was) !== key){ const old = sub.endpoint; await sub.unsubscribe(); sub = null; SB.rpc("pl_push_unsub", { p_endpoint:old }).catch(()=>{}); }
   if(!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly:true, applicationServerKey:pushBytes(key) });
   await SB.rpc("pl_push_sub", { p_player:me, p_pin:pin, p_endpoint:sub.endpoint,
     p_p256dh:pushB64(sub.getKey("p256dh")), p_auth:pushB64(sub.getKey("auth")) });
