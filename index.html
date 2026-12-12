@@ -553,7 +553,7 @@ async function boot(){
   render();
   await refresh(true);
   pushSync();
-  offerPush();
+  setTimeout(offerPush, 1000);
 }
 
 function hydrateFromCache(){
@@ -952,7 +952,7 @@ async function signIn(){
     forgetPlayer();                              // whoever was signed in before
     render();
     await refresh(true);                         // their leagues and their own picks, not the last person's
-    offerPush();
+    setTimeout(offerPush, 1000);
   }catch(e){
     console.warn("login failed:", e);
     toast("Couldn't reach the database.", true);

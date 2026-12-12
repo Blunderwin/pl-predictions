@@ -366,7 +366,7 @@ Page (index.html):
   is gone, else re-subscribes quietly (iOS can drop a subscription).
 - pushPanel: Reminders in Account, with Turn on / Turn off, or a line
   saying why not (Safari on iPhone, no push, blocked).
-- offerPush: the "Turn on reminders?" modal, once per player per device
+- offerPush: the "Turn on reminders?" modal, once per player per device; shown 1s after the first refresh (on boot and after sign-in), with every condition re-checked when it fires
   (pl_push_offered), after boot's refresh and after sign-in. Skipped
   offline, mid-entry, when blocked or already on, and in Safari on
   iPhone. Turn on is the tap the permission prompt needs; No thanks is
