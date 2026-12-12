@@ -79,15 +79,11 @@ async function rpc(fn, args){
 }
 const reply = (o, status = 200)=> new Response(JSON.stringify(o), { status, headers:{ ...CORS, "Content-Type":"application/json" } });
 
-const when = iso=> new Intl.DateTimeFormat("en-GB", { timeZone:"Europe/London", weekday:"short", hour:"2-digit", minute:"2-digit", hour12:false }).format(new Date(iso));
 function message(r){
-  const game = `${r.home} v ${r.away}`, tag = `pl-md-${r.season}-${r.matchday}`;
-  if(r.kind === "late"){
-    const mins = Math.max(1, Math.round((new Date(r.kickoff).getTime() - Date.now()) / 60000));
-    const more = r.missing > 1 ? ` ${r.missing} still to call in matchweek ${r.matchday}.` : "";
-    return { title:`Kick-off in ${mins < 90 ? mins + " min" : Math.round(mins / 60) + " hours"}`, body:`${game}: you haven't called it.${more}`, tag };
-  }
-  return { title:`Matchweek ${r.matchday}: ${r.missing} to call`, body:`First up: ${game}, ${when(r.kickoff)}.`, tag };
+  const mins = Math.max(1, Math.round((new Date(r.kickoff).getTime() - Date.now()) / 60000));
+  const hrs = Math.round(mins / 60);
+  const left = hrs >= 1 ? `${hrs} hour${hrs > 1 ? "s" : ""}` : `${mins} min`;
+  return { title:`KO in ${left}`, body:"You haven't done your predictions.", tag:`pl-md-${r.season}-${r.matchday}` };
 }
 
 Deno.serve(async req=>{

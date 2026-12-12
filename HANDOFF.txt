@@ -381,6 +381,13 @@ Server:
   kick-off; late is urgency high. 404/410 deletes that subscription
   (pl_push__gone). Rotating: replace the secret; devices re-subscribe
   on next launch (pushSync sees the key change).
+- Wording (message in pl-remind): title "KO in N hours" (or
+  "N min" under half an hour), body "You haven't done your
+  predictions." The time is the real time left, rounded, not a fixed
+  24h / 1h, because early is sent whenever the first un-predicted
+  kick-off is within 24h (a late sign-up or a moved fixture).
+  History: Dec 2026 replaced the "Matchweek N: X to call" / "Kick-off
+  in" texts that named the game.
 - pg_cron job pl-remind, every 10 minutes, posts {run:true} through
   pg_net with the anon key. Anyone with the anon key can post run too;
   harmless, since only due reminders go and each goes once.
